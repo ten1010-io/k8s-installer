@@ -976,7 +976,10 @@ verify_union_rpm_on() {
   rm -rf "$check"
   mkdir -p "$check/var/lib" "$check/usr/lib/sysimage"
   if [[ -n $r ]]; then
-    cp -a "$r"/var/lib/rpm "$check"/var/lib/rpm
+    # Through the link, as for this machine below: a root copied from an image
+    # of rhel 10 as it is holds the database under usr/lib/sysimage/rpm and a
+    # link to it at var/lib/rpm, and the link alone, copied, points at nothing
+    cp -a "$(readlink -f "$r"/var/lib/rpm)" "$check"/var/lib/rpm
   else
     cp -a "$(readlink -f /var/lib/rpm)" "$check"/var/lib/rpm
   fi
