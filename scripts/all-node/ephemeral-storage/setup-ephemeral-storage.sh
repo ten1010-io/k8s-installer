@@ -129,6 +129,7 @@ main() {
 
   require_runtimes_not_enabled
   require_bind_mount_targets_empty
+  require_quota_format
 
   prepare_filesystem
 
@@ -206,6 +207,77 @@ require_subdirectories_empty() {
   for entry in "${BIND_MOUNTS[@]}"; do
     require_directory_empty "$mount_path/${entry%%:*}" "$reason"
   done
+
+  return 0
+}
+
+# Asked before anything is written, since what it guards against is found only by
+# the mount, and by then the device is formatted and the fstab entries are there.
+# The node is left holding a filesystem it can not mount and a message that says
+# "No such process". This is not check-node-state.sh's to ask: that runs after
+# gather-facts.yml, which is after this
+#
+# A node an earlier release left that way is asked the same thing on its way
+# back in, and passes once its kernel has the format: the filesystem is reused
+# and the entries are written again
+require_quota_format() {
+  [[ $(mounts_with_quota_feature) = "true" ]] || return 0
+  [[ $("$SCRIPT_DIR_PATH"/check-quota-format.sh) = "true" ]] && return 0
+
+  local release
+  release=$(uname -r)
+
+  local error_msg="[ERROR] Kernel[\"$release\"] has no quota format v2, neither built in nor as module[\"quota_v2\"]."
+  error_msg+=" The filesystem of the ephemeral storage carries the quota feature of ext4,"
+  error_msg+=" which no kernel without that format mounts. Device[\"$device\"] is left as it is."
+
+  if [[ $(get_os_distribution) = "ubuntu" ]]; then
+    error_msg+=" On ubuntu a kernel that does not have the module in linux-modules has it in"
+    error_msg+=" linux-modules-extra, so install the one of the running kernel and run this again:"
+    error_msg+="\n  apt-get install linux-modules-extra-$release"
+  else
+    error_msg+=" The kernels rhel 8, 9 and 10 ship have it built in, so this is some other kernel."
+    error_msg+=" Install the package of it that carries fs/quota/quota_v2.ko, or boot a kernel"
+    error_msg+=" built with CONFIG_QFMT_V2, and run this again"
+  fi
+
+  die "$error_msg"
+}
+
+# Whether the filesystem this run goes on to mount is one that carries the quota
+# feature. The one made here always does. One that is already on the device is
+# reused as it is, and it may have been made by hand without the feature, which
+# any kernel mounts. A filesystem of another type is prepare_filesystem's to
+# refuse, in its own words
+mounts_with_quota_feature() {
+  local fs_type
+  fs_type=$(probe_device TYPE)
+
+  if [[ -z $fs_type ]]; then
+    echo "true"
+    return 0
+  fi
+
+  if [[ $fs_type != "$FS_TYPE" ]]; then
+    echo "false"
+    return 0
+  fi
+
+  local features
+  features=$(dumpe2fs -h "$device" 2>/dev/null | grep '^Filesystem features:') || features=""
+
+  if [[ " ${features#*:} " = *" quota "* ]]; then
+    echo "true"
+    return 0
+  fi
+
+  echo "false"
+
+  return 0
+}
+
+get_os_distribution() {
+  grep -oP '^ID="?\K\w+(?="?$)' /etc/os-release
 
   return 0
 }
