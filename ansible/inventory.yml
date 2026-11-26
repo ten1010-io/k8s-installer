@@ -69,6 +69,10 @@ k8s_node:
       #multipath_enabled: true
       #multipath_defaults:
       #  user_friendly_names: "yes"
+      # Set over what multipath has built in for a device, which the defaults
+      # above are not. Left out, a device keeps what multipath has for it
+      #multipath_overrides:
+      #  no_path_retry: 60
       #multipath_devices:
       #  - vendor: "EXAMPLE"
       #    product: "LUN.*"

@@ -84,6 +84,28 @@ def test_a_multipath_default_spelt_as_no_keyword_is_refused(hostvars):
     assert_refused(hostvars, naming="multipath_defaults")
 
 
+def test_multipath_overrides_are_accepted_as_the_defaults_are(hostvars):
+    turn_storage_on(hostvars["node2"])
+    hostvars["node2"]["multipath_overrides"] = {"no_path_retry": 60, "fast_io_fail_tmo": "off",
+                                                "detect_checker": False}
+
+    assert_accepted(hostvars)
+
+
+def test_a_multipath_override_spelt_as_no_keyword_is_refused(hostvars):
+    turn_storage_on(hostvars["node2"])
+    hostvars["node2"]["multipath_overrides"] = {"no-path-retry": 60}
+
+    assert_refused(hostvars, naming="multipath_overrides")
+
+
+def test_a_multipath_override_that_would_close_its_own_quotes_is_refused(hostvars):
+    turn_storage_on(hostvars["node2"])
+    hostvars["node2"]["multipath_overrides"] = {"no_path_retry": '60" } blacklist_exceptions { device { vendor ".*'}
+
+    assert_refused(hostvars, naming="multipath_overrides")
+
+
 def test_an_iscsi_flag_written_as_a_yaml_boolean_is_refused(hostvars):
     """iscsid.conf spells a flag Yes or No. A yaml true would be written as the
     word true, which iscsid does not read as one."""
@@ -123,7 +145,7 @@ def test_the_containerd_device_ownership_set_on_a_node_is_refused(hostvars, tmp_
 
 
 def test_the_storage_variables_set_on_a_node_are_classified(hostvars, tmp_path):
-    """The other half of the same read: set per node in inventory.yml, the five
+    """The other half of the same read: set per node in inventory.yml, the six
     of them are variables a class covers and are let through."""
     ansible = tmp_path / "ansible"
     (ansible / "group_vars" / "all").mkdir(parents=True)
@@ -134,6 +156,7 @@ def test_the_storage_variables_set_on_a_node_are_classified(hostvars, tmp_path):
         "iscsi_initiator_settings": {"node.session.scan": "manual"},
         "multipath_enabled": True,
         "multipath_defaults": {"find_multipaths": "no"},
+        "multipath_overrides": {"no_path_retry": 60},
         "multipath_devices": [{"vendor": "EXAMPLE", "product": "LUN.*"}],
     }}}}), encoding="utf-8")
     hostvars["localhost"]["ki_opt_ansible_path"] = str(ansible)
@@ -171,12 +194,12 @@ def test_the_containerd_setting_is_a_drain_of_every_node(hostvars):
 
 
 def test_a_cluster_from_before_the_variables_existed_has_nothing_to_apply(hostvars):
-    """The record of such a cluster holds none of the six. Compared against the
+    """The record of such a cluster holds none of the seven. Compared against the
     fallback of the release, which is off and empty, an inventory that leaves
     them alone is no change: the upgrade does nothing to those nodes."""
     record_as_applied(hostvars)
     for name in ("iscsi_initiator_enabled", "iscsi_initiator_settings", "multipath_enabled",
-                 "multipath_defaults", "multipath_devices",
+                 "multipath_defaults", "multipath_overrides", "multipath_devices",
                  "containerd_device_ownership_from_security_context"):
         forget(hostvars, name)
 
@@ -300,6 +323,68 @@ def test_multipath_conf_excludes_every_device_and_excepts_the_ones_named():
     assert '    find_multipaths "no"\n' in rendered
     assert '    user_friendly_names "yes"\n' in rendered
     assert '    polling_interval "5"\n' in rendered
+    assert rendered.count("{") == rendered.count("}")
+
+
+DEVICES = [{"vendor": "EXAMPLE", "product": "LUN.*"}]
+
+
+def test_multipath_conf_of_a_node_that_overrides_nothing_is_unchanged():
+    """Empty renders no section at all, not an empty one: a node that had
+    multipath on before the variable existed holds the same file byte for byte,
+    so taking the release does not have multipathd read anything again. The
+    text is the file as it was written before the variable existed."""
+    defaults = {"find_multipaths": "no", "user_friendly_names": "yes"}
+    never_named = render("multipath", "multipath.conf.j2",
+                         multipath_defaults=defaults, multipath_devices=DEVICES)
+    empty = render("multipath", "multipath.conf.j2",
+                   multipath_defaults=defaults, multipath_overrides={}, multipath_devices=DEVICES)
+
+    assert empty == never_named
+    assert "overrides" not in never_named
+    assert never_named == (
+        "# Written by k8s-installer. multipath_defaults and multipath_devices of this\n"
+        "# node. Edited by hand, it is written over the next time a playbook runs\n"
+        "\n"
+        "defaults {\n"
+        '    find_multipaths "no"\n'
+        '    user_friendly_names "yes"\n'
+        "}\n"
+        "\n"
+        "# Every device is left alone ...\n"
+        "blacklist {\n"
+        "    device {\n"
+        '        vendor ".*"\n'
+        '        product ".*"\n'
+        "    }\n"
+        "}\n"
+        "\n"
+        "# ... but the ones named here, which are the only ones brought together\n"
+        "blacklist_exceptions {\n"
+        "    device {\n"
+        '        vendor "EXAMPLE"\n'
+        '        product "LUN.*"\n'
+        "    }\n"
+        "}\n")
+
+
+def test_multipath_overrides_are_rendered_into_a_section_of_their_own():
+    """Between the defaults and the blacklist, and not inside either: a key
+    written under the defaults is one the built in settings of a device win
+    over, which is the whole reason the variable exists."""
+    rendered = render("multipath", "multipath.conf.j2",
+                      multipath_defaults={"find_multipaths": "no"},
+                      multipath_overrides={"no_path_retry": 60, "detect_checker": False,
+                                           "fast_io_fail_tmo": "off"},
+                      multipath_devices=DEVICES)
+
+    defaults, rest = rendered.split("\noverrides {\n")
+    overrides, rest = rest.split("\n}\n", 1)
+    assert "no_path_retry" not in defaults
+    assert '    find_multipaths "no"\n}\n' in defaults
+    assert overrides.splitlines() == ['    no_path_retry "60"', '    detect_checker "no"',
+                                      '    fast_io_fail_tmo "off"']
+    assert rest.lstrip("\n").startswith("# Every device is left alone")
     assert rendered.count("{") == rendered.count("}")
 
 

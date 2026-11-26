@@ -35,7 +35,7 @@ ISCSI_SETTING_KEY_PATTERN = r"^[A-Za-z][A-Za-z0-9_]*(\[[0-9]+\])?(\.[A-Za-z][A-Z
 # One line, for the reason a sysctl value is: it becomes the right hand side of
 # a line of iscsid.conf, and a newline in it is a second setting nobody looked at
 ISCSI_SETTING_VALUE_PATTERN = r"^\S([^\n\r]*\S)?$"
-# A keyword of the defaults section of multipath.conf
+# A keyword of the defaults or the overrides section of multipath.conf
 MULTIPATH_KEY_PATTERN = r"^[a-z][a-z0-9_]*$"
 # What is written between a pair of quotes in multipath.conf: one line, and no
 # quote of its own, which would end the value where it stands and leave the rest
@@ -1657,6 +1657,13 @@ class ConstantVarsModel(BaseModel):
                   Field(union_mode='left_to_right')]]
     multipath_enabled: bool
     multipath_defaults: Dict[
+        Annotated[str, StringConstraints(pattern=MULTIPATH_KEY_PATTERN)],
+        Annotated[Union[Annotated[str, StringConstraints(pattern=MULTIPATH_VALUE_PATTERN)], bool, int],
+                  Field(union_mode='left_to_right')]]
+    # The same shape as the defaults, since it is the same kind of section. Which
+    # keyword belongs in which of the two is multipath's to say, and it is asked
+    # on the node once the file is written
+    multipath_overrides: Dict[
         Annotated[str, StringConstraints(pattern=MULTIPATH_KEY_PATTERN)],
         Annotated[Union[Annotated[str, StringConstraints(pattern=MULTIPATH_VALUE_PATTERN)], bool, int],
                   Field(union_mode='left_to_right')]]

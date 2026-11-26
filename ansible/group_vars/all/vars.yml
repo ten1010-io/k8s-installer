@@ -130,6 +130,8 @@ iscsi_initiator_settings: {}
 #   multipath_defaults:
 #     find_multipaths: "no"
 #     user_friendly_names: "yes"
+#   multipath_overrides:
+#     no_path_retry: 60
 #   multipath_devices:
 #     - vendor: "EXAMPLE"
 #       product: "LUN.*"
@@ -151,6 +153,20 @@ iscsi_initiator_settings: {}
 # multipath does not know is refused when the file is written rather than left
 # in it to be ignored.
 #
+# multipath_overrides are keys of its overrides section, which is where a
+# setting has to be written to be in force for a device multipath knows by
+# name. multipath carries a table of storage systems with settings for each,
+# and what that table says of a device is taken before what the defaults say,
+# so for such a device a key written under multipath_defaults changes nothing.
+# The overrides are taken before the table. Left empty, the section is not
+# written and every device keeps what multipath has for it - which for many
+# storage systems is to hold what is written to a volume whose paths are all
+# gone until one comes back, for as long as that takes, where no_path_retry
+# gives up and fails it after that many checks of the paths
+# (polling_interval seconds apart, five unless set). "multipath -t" on a node
+# prints the table, and "multipath -ll" what a volume ended up with.
+# A change reaches the volumes already attached, without the node being drained.
+#
 # A node that already holds a multipath map made of a device not named here is
 # refused: the file this writes would not bring that map together again at the
 # next boot.
@@ -162,6 +178,7 @@ iscsi_initiator_settings: {}
 # holds a map
 multipath_enabled: false
 multipath_defaults: {}
+multipath_overrides: {}
 multipath_devices: []
 
 # Whether containerd gives a device handed to a container the user and the group

@@ -396,6 +396,7 @@ iscsi_initiator_enabled: false
 iscsi_initiator_settings: {}
 multipath_enabled: false
 multipath_defaults: {}
+multipath_overrides: {}
 multipath_devices: []
 containerd_device_ownership_from_security_context: false
 
@@ -794,6 +795,7 @@ ki_var_classes:
     - iscsi_initiator_settings
     - multipath_enabled
     - multipath_defaults
+    - multipath_overrides
     - multipath_devices
   # Rendered into the configuration of containerd, which reads it as it starts.
   # Applied by writing the file again and restarting containerd, on a node that

@@ -279,9 +279,12 @@ remember_node_state() {
 # The file that was there is kept until multipath has read the new one without
 # complaint. multipath does not refuse a keyword it does not know - it logs the
 # line and carries on with the rest - so a misspelt key of multipath_defaults
-# is a setting that is quietly not in force, and the only place it is said is
-# the output of a command nobody runs. It is run here, and a file multipath
-# complains about is taken back off the node.
+# or of multipath_overrides is a setting that is quietly not in force, and the
+# only place it is said is the output of a command nobody runs. It is run here,
+# and a file multipath complains about is taken back off the node. A keyword
+# that is real and written under the wrong one of the two - one of the daemon
+# under the overrides, which only take what a device can be set to - is
+# complained about the same way.
 #
 # Every step says what it does when it fails rather than leaving that to
 # errexit, which is not in force anywhere in this function: bash turns it off
@@ -318,7 +321,7 @@ write_multipath_conf() {
     else
       rm -f "$MULTIPATH_CONF_PATH"
     fi
-    die "[ERROR] multipath does not take the file rendered from variable[\"multipath_defaults\"] and variable[\"multipath_devices\"], so it was not left on this node:\n$complaints"
+    die "[ERROR] multipath does not take the file rendered from variable[\"multipath_defaults\"], variable[\"multipath_overrides\"] and variable[\"multipath_devices\"], so it was not left on this node:\n$complaints"
   fi
 
   rm -f "$previous"

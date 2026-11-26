@@ -9,6 +9,19 @@ defaults {
     {{ key }} "{{ ('yes' if value else 'no') if value is boolean else value }}"
 {%- endfor %}
 }
+{#- Rendered only when there is something to put in it. A node whose variable
+    is empty holds the file it held before the variable existed, byte for byte,
+    so taking the release is no reason for multipathd to be told anything -#}
+{%- if multipath_overrides | default({}, true) %}
+
+# multipath_overrides of this node. What is set here is set for every device
+# brought together, over what multipath has built in for it
+overrides {
+{%- for key, value in multipath_overrides.items() %}
+    {{ key }} "{{ ('yes' if value else 'no') if value is boolean else value }}"
+{%- endfor %}
+}
+{%- endif %}
 
 # Every device is left alone ...
 blacklist {
