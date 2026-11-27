@@ -5977,6 +5977,98 @@ blacklist_exceptions {
 읽습니다. 그래서 파일을 놓은 뒤 `multipath -t` 를 돌려 그 파일을 가리키는 불평이 있으면 전 파일로 되돌리고
 멈춥니다.
 
+=== defaults 는 내장 설정에 집니다
+
+위의 검증은 `user_friendly_names "yes"` 를 `multipath_defaults` 에 준 채로 했는데, 맵의 이름은
+`mpatha` 가 아니라 WWID 였습니다. 그리고 파일 어디에도 없는 `queue_if_no_path` 가 맵의 `features` 에
+있었습니다. 둘 다 같은 까닭입니다. multipath 는 스토리지 제품별 설정을 표로 내장하고 있고(`multipath -t` 가
+찍습니다), 값을 정하는 순서는 `multipaths` 절 → `overrides` 절 → 그 장치의 `devices` 항목(내장 표 포함) →
+`defaults` 절입니다. 쓴 스토리지의 내장 항목이 `user_friendly_names "no"` 와 `no_path_retry "queue"` 를 주고
+있어서(RHEL 8.10 의 `multipath -t` 가 찍은 항목으로 확인, 22.04 에서는 맵의 이름과 `features` 로 같은 결과를
+봄) `defaults` 에 적은 것은 닿지 않았습니다.
+
+그래서 `multipath_overrides` 를 냈습니다(2026-11-26). `multipath_defaults` 와 같은 꼴의 맵이고 `overrides`
+절로 렌더합니다. 정한 것:
+
+* **이름은 절 이름 그대로.** `multipath_defaults` 가 `defaults` 절이듯 `multipath_overrides` 는
+  `overrides` 절입니다. multipath.conf 를 아는 사람이 변수에서 파일을 바로 읽을 수 있어야 합니다.
+* **장치별이 아니라 전체.** `multipath_devices` 의 항목에 키를 받는 길(`devices` 절)도 있었습니다. 그러면
+  사이트가 적은 항목과 내장 항목이 한 장치에 함께 걸릴 때 어느 쪽이 이기는지를 따져야 하는데, 그 규칙은
+  multipath-tools 의 버전에 따라 다르고 재 보지 않았습니다. 이 파일은 적은 장치만 묶으므로 "묶는 장치
+  전부" 가 곧 "적은 장치" 이고, `overrides` 한 절이면 같은 일을 그 질문 없이 합니다. 장치마다 다른 값이
+  필요한 노드가 나오면 그때 `multipath_devices` 를 넓힙니다.
+* **비면 절을 쓰지 않습니다.** 빈 절을 쓰면 이미 켜 둔 노드의 파일이 릴리스를 올리는 것만으로 바뀌고
+  `multipathd` 가 설정을 다시 읽습니다. 잰 것: 이 코드로 세운 노드의 `/etc/multipath.conf` 를 변수가 없던
+  커밋의 템플릿으로 다시 렌더하면 md5 가 같습니다. 파일 머리말의 "multipath_defaults and multipath_devices
+  of this node" 도 같은 까닭으로 고치지 않았고, 절 위의 주석이 자기 변수를 말합니다.
+* **기본 동작은 바꾸지 않았습니다.** 변수를 건드리지 않은 노드는 내장 설정 그대로(`queue`)입니다. 아래
+  "두 경로가 모두 끊길 때" 가 그 근거입니다.
+
+`overrides` 절이 다섯 OS 에 다 있는지와 오타가 `multipath -t` 에서 잡히는지는 장치 없이 파일만 읽혀서
+봤습니다.
+
+[cols="2,2,3",options="header"]
+|===
+| OS | multipath-tools | `overrides { no_path_retry "36" }`
+| Ubuntu 22.04.5 | 0.8.8 | 읽힘 (LUN 을 붙여 동작까지 봄)
+| Ubuntu 24.04.5 | 0.9.4 | 읽힘
+| RHEL 8.10 | 0.8.4 | 읽힘
+| RHEL 9.8 | 0.8.7 | 읽힘
+| RHEL 10.2 | 0.9.9 | 읽힘
+|===
+
+24.04 와 RHEL 셋에서 틀린 철자(`no_path_retri`), 그 절의 키가 아닌 것(`find_multipaths`), 틀린 값
+(`no_path_retry "sometimes"`)이 각각 `/etc/multipath.conf line 7, invalid keyword in the overrides section: ...`
+/ `invalid value for no_path_retry: ...` 한 줄을 냈고, `multipath -t` 의 종료 코드는 그래도 0 이었습니다 —
+종료 코드가 아니라 그 파일을 가리키는 줄이 있는지를 보는 지금 방식이 맞습니다. 22.04 에서는
+`update-cluster.yml` 로 `no_path_retri: 36` 을 넣어 봤습니다: 두 노드 모두 거부, 파일의 md5 · 맵 ·
+`multipathd` 의 pid 가 그대로.
+
+==== 두 경로가 모두 끊길 때
+
+Ubuntu 22.04.5 워커 하나에 `volumeMode: Block` 볼륨 셋(LUN 셋, 각각 두 경로)을 파드 셋으로 열고, 그 노드에서
+iSCSI 포털 **둘 다**를 패킷 필터로 막았습니다. 한 파드는 fio(libaio, direct, 4k 임의 읽기 · 쓰기)와 1초마다
+4k 를 쓰는 dd 를 돌렸고, 나머지 둘은 dd 만 돌리다 끊긴 지 140초에 `kubectl delete pod`, 150초에
+`kubectl drain` 을 받았습니다. 끊는 길이 셋을 설정 둘로, 한 번씩 쟀습니다.
+
+경로가 죽는 데까지는 설정과 무관하게 같습니다. 끊고 약 13초에 세션이 `FAILED`(noop 5초 + 5초), 약 18초에
+모든 경로가 `failed faulty` 가 됩니다. 세션의 `replacement_timeout` 은 `iscsid.conf` 의 120 이 아니라
+**5 초**였습니다 — 세션을 만든 CSI 드라이버가 자기 노드 레코드에 그렇게 적습니다(`iscsiadm -m session -P2`
+의 `Recovery Timeout: 5`, dmesg 의 `session recovery timed out after 5 secs`). `iscsi_initiator_settings` 로
+주는 값은 그 뒤에 만들어지는 세션의 기본값일 뿐이고, 세션을 만드는 쪽이 덮으면 그쪽이 이깁니다.
+
+[cols="1,3,3",options="header"]
+|===
+| 끊은 길이 | 변수 없음 — 맵의 queueing `on` | `no_path_retry: 36` — queueing `36 chk`
+| 30초 | 쓰기 하나가 41초, 실패 0 | 36초, 실패 0
+| 110초 | 114초, 실패 0 | 116초, 실패 0
+| 300초 | **305초**, 실패 0. fio 는 죽지 않고 이어감 | **198초** 멈춘 뒤 `Input/output error`. fio 는
+`err=5` 로 끝나고 다시 띄워도 같은 오류. 경로를 풀고 3초 뒤부터 **같은 파드에서** 다시 써짐
+| 140초의 파드 삭제 | 경로를 풀 때까지 `Terminating`(160초), 풀고 약 5초에 사라짐 | 198초에 오류가 올라오자
+사라짐 (경로는 아직 끊긴 채)
+| 150초의 드레인 | 경로를 풀고 6초 뒤에 끝남 (`evicting` 에서 157초 대기) | 199초에 끝남
+| 볼륨 떼기 | 경로를 푼 뒤 (VolumeAttachment 는 약 17초 뒤 사라짐) | **경로를 푼 뒤.** 파드가 사라진 뒤에도
+맵과 VolumeAttachment 는 경로가 돌아올 때까지 남음
+| 노드 | 내내 `Ready` | 내내 `Ready`
+|===
+
+* 한도를 준 쪽의 대기 시간은 `no_path_retry` × `polling_interval`(5) = 180초이고, 경로가 죽은 순간(약
+  18초)부터 셉니다. `multipathd show maps format "%n %Q"` 가 `180 sec` 에서 줄어드는 것이 보이고 0 이 되면
+  `off` 가 됩니다. 맵의 `features` 문자열은 두 설정에서 똑같이 `queue_if_no_path` 로 보입니다 — 한도가
+  있는지는 `%Q` 로 봐야 합니다.
+* 어느 쪽이든 경로가 돌아오면 **손댈 것이 없었습니다.** 파드 재시작도 볼륨을 다시 붙이는 것도 없이 세션이
+  다시 로그인하고 경로가 `active ready` 로 돌아와 I/O 가 이어졌습니다. 한도를 넘겨 오류를 낸 맵도 같습니다.
+* 한도를 줘도 **볼륨이 노드에서 떨어지지는 않습니다.** 파드는 사라지지만 장치를 정리하는 쪽이 끊긴 경로
+  위에서 끝내지 못하고, 경로가 돌아온 뒤에야 맵이 없어집니다. 그 사이에 같은 볼륨을 다른 노드에서 열 수
+  있는지는 재지 않았습니다.
+* `update-cluster.yml` 로 `multipath_overrides` 를 넣으면 붙어 있던 맵 셋의 queueing 이 `on` 에서 `36 chk` 로
+  바뀌었고, 드레인 태스크는 0, `multipathd` 의 pid 와 시작 시각 · 노드의 컨테이너 pid 17개가 그대로였습니다.
+
+기본값을 `queue` 로 둔 까닭: 설치본은 어떤 스토리지가 붙는지 모르고, 내장 표의 값은 그 스토리지를 만든
+쪽이 고른 값입니다. 끊긴 동안 쓰던 것이 깨지지 않는 쪽이 기본으로 덜 위험하고(300초를 끊어도 오류 0),
+그 값이 싫은 사이트는 이제 한 줄로 바꿀 수 있습니다. 한도를 주는 쪽이 얻는 것은 "파드를 지울 수 있다"
+까지이고 볼륨은 여전히 묶여 있어서, 한도만으로 다른 노드로 옮겨 갈 수 있게 되는 것은 아닙니다.
+
 === initiator 이름은 노드 혼자 답할 수 없습니다
 
 이름이 잘못될 수 있는 길은 다른 노드가 같은 이름을 쥐는 것 하나이고, 그것은 노드 여럿을 나란히 봐야
