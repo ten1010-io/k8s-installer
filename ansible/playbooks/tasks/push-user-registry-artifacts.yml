@@ -10,17 +10,37 @@
   gather_facts: false
   any_errors_fatal: true
   tasks:
+    # The archive sits beside setup.sh: in the package as it was carried in,
+    # and in a source tree where tools/build-user-registry-artifacts.sh wrote
+    # it. So when none is given it is the one of the directory setup.sh or
+    # upgrade.sh last ran from, which is the release this node holds. Not one
+    # looked for elsewhere: a package unpacked beside it is of another release
+    - name: "Set_fact variable[\"archive\"] to the archive beside setup.sh"
+      set_fact:
+        archive: "{{ lookup('file', ki_opt_source_path) }}/ki-cp-user-registry-artifacts.tgz"
+        archive_from_source: true
+      when:
+        - archive is not defined
+        - ki_opt_source_path is exists
+
     - name: "Validate variable[\"archive\"]"
       fail:
         msg: >-
           Variable["archive"] is not defined. It is the path of the archive
           tools/build-user-registry-artifacts.sh produced, as it is on this node.
-          Run with -e archive=<path>
+          Run with -e archive=<path>. Left out, it is the archive beside setup.sh,
+          in the directory {{ ki_opt_source_path }} names, and this node has no
+          such file: setup.sh did not run here, as on a ki cp node that took over
+          as the control node
       when: archive is not defined
 
     - name: "Validate variable[\"archive\"]"
       fail:
-        msg: "No such file or directory of which path is \"{{ archive }}\""
+        msg: >-
+          No such file or directory of which path is "{{ archive }}"
+          {%- if archive_from_source | default(false) %}. It was not given, so it
+          is the archive beside setup.sh, in the directory {{ ki_opt_source_path }}
+          names. Put it there, or run with -e archive=<path>{% endif %}
       when: not (archive | ansible.builtin.expanduser) is exists
 
 - hosts: ki_cp_node:!broken_node
@@ -33,9 +53,11 @@
     - name: "Create directory[\"{{ ki_tmp_root_path }}\"]"
       shell: "{{ ki_create_tmp_root_cmd }}"
 
+    # Read from localhost, where the play above settled it: given, or the one
+    # beside setup.sh
     - name: Copy the archive to the node
       copy:
-        src: "{{ archive | ansible.builtin.expanduser }}"
+        src: "{{ hostvars['localhost']['archive'] | ansible.builtin.expanduser }}"
         dest: "{{ node_archive_path }}"
       become: yes
 

@@ -4,12 +4,14 @@ SCRIPT_DIR_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)
 
 print_usage() {
   cat <<EOF
-Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--root-path path] [--version version]
+Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--root-path path] [--version version] [--source-path path]
 Available options:
 -h, --help      Print this help and exit
 -v, --verbose   Print script debug info
 --root-path     Directory path
 --version       Release version to stamp onto the node
+--source-path   Absolute path of the directory setup.sh or upgrade.sh ran from.
+                Given on the control node only
 EOF
   exit
 }
@@ -17,6 +19,7 @@ EOF
 parse_params() {
   ki_opt_root_path=""
   version=""
+  source_path=""
 
   while :; do
     case "${1-}" in
@@ -31,6 +34,11 @@ parse_params() {
     --version)
       [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
       version="${2-}"
+      shift
+      ;;
+    --source-path)
+      [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
+      source_path="${2-}"
       shift
       ;;
     -?*) die "[ERROR] Unknown option: $1" ;;
@@ -81,6 +89,7 @@ KI_OPT_SCRIPTS_PATH="$ki_opt_root_path"/scripts
 KI_OPT_BUNDLE_PATH="$ki_opt_root_path"/bundle
 KI_OPT_VENV_PATH="$ki_opt_root_path"/venv
 KI_OPT_RELEASE_PATH="$ki_opt_root_path"/release
+KI_OPT_SOURCE_PATH="$ki_opt_root_path"/source
 
 # The release file marks the node as holding a complete deployment, so it is
 # written only after everything else it claims is in place. A node that failed
@@ -90,9 +99,38 @@ main() {
   require_directory_exists "$ki_opt_root_path"
   validate_ki_opt_directory
 
+  [[ -n $source_path ]] && write_source
+
   printf '%s\n' "$version" > "$KI_OPT_RELEASE_PATH"
 
   msg "[INFO] Release[\"$version\"] written to \"$KI_OPT_RELEASE_PATH\""
+
+  return 0
+}
+
+# Where the release came from: the directory setup.sh or upgrade.sh ran from,
+# which is the unpacked package on a site and the source tree otherwise. The
+# archive of the user registry sits beside setup.sh in both, so
+# push-user-registry-artifacts.yml takes it from here when it is given none,
+# rather than from whichever package an operator happens to point at - a second
+# one unpacked beside it is of another release.
+#
+# Only the control node is given one, by setup.sh and upgrade.sh. The managed
+# nodes are set up from it by setup-k8s-installer.yml and
+# upgrade-k8s-installer.yml, which leave the control node out and have no
+# package to name, so without a path the file is left as it is.
+#
+# Readable by everyone, whatever the umask of root, since ansible reads it as
+# the user it runs as
+write_source() {
+  [[ $source_path != /* ]] && die "[ERROR] Source path[\"$source_path\"] is not absolute"
+  [[ $source_path == *$'\n'* ]] && die "[ERROR] Source path[\"$source_path\"] holds a newline"
+  require_directory_exists "$source_path"
+
+  printf '%s\n' "$source_path" > "$KI_OPT_SOURCE_PATH"
+  chmod 644 "$KI_OPT_SOURCE_PATH"
+
+  msg "[INFO] Source[\"$source_path\"] written to \"$KI_OPT_SOURCE_PATH\""
 
   return 0
 }

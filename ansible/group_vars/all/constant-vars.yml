@@ -25,6 +25,11 @@ ki_opt_release_path: "{{ ki_opt_root_path }}/release"
 # Release metadata of the source tree, placed by setup.sh. Only the control node
 # needs it, since it is what decides whether the managed nodes are upgradable
 ki_opt_release_meta_path: "{{ ki_opt_root_path }}/release.yml"
+# Holds nothing but the absolute path of the directory setup.sh or upgrade.sh
+# last ran from: the unpacked package, or the source tree. Written by
+# write-release.sh on the control node only. push-user-registry-artifacts.yml
+# takes the archive beside setup.sh from there when it is given none
+ki_opt_source_path: "{{ ki_opt_root_path }}/source"
 # Held by every node of the ki_cp_node group, so that any of them can be used as
 # the control node after the one in use is lost. The control node is required to
 # be a member of that group for exactly this reason

@@ -1367,6 +1367,10 @@ tools/build-user-registry-artifacts.sh
 릴리스일 때만입니다. 둘 다 없으면 거부하고 `download-bundle.sh` 를 안내합니다.
 
 나온 `ki-cp-user-registry-artifacts.tgz` 를 매체로 반입한 뒤, 제어 노드에서 밀어 넣습니다.
+`-e archive` 를 빼면 `setup.sh` 옆의 아카이브를 씁니다. 패키지에는 아카이브가 `setup.sh` 옆에 들어 있고,
+이 트리에서는 `tools/build-user-registry-artifacts.sh` 가 거기에 만듭니다. 어느 디렉토리인지는 `setup.sh` 와
+`upgrade.sh` 가 `/opt/k8s-installer/source` 에 적어 두므로, 옆에 다른 릴리스의 패키지를 풀어 두어도 지금
+설치된 릴리스의 것을 씁니다. 다른 곳에 둔 아카이브는 아래처럼 `-e archive` 로 줍니다.
 
 [source,shell]
 ----

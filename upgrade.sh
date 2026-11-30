@@ -361,7 +361,7 @@ setup_venv() {
 }
 
 write_release() {
-  "$KI_OPT_SCRIPTS_PATH"/write-release.sh --root-path "$KI_OPT_ROOT_PATH" --version "$version"
+  "$KI_OPT_SCRIPTS_PATH"/write-release.sh --root-path "$KI_OPT_ROOT_PATH" --version "$version" --source-path "$SCRIPT_DIR_PATH"
 
   return 0
 }
