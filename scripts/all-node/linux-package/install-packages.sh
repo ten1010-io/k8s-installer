@@ -106,7 +106,29 @@ RHEL_ERASED_PACKAGES=(systemd-timesyncd ntp chrony podman runc systemd-container
 UBUNTU_REMOVED_PACKAGES=(ntp chrony)
 
 # The directories of an ubuntu, in the order the dependencies between them want
-UBUNTU_DEB_DIRS=(nfs-common systemd dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat)
+UBUNTU_DEB_DIRS=(nfs-common systemd dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
+
+# The units of the iscsi initiator and of multipath, as patterns systemctl
+# matches unit files by, rather than as a list of names.
+#
+# Those packages go onto every node, so that either can be turned on for a node
+# later without it having to reach a repository, and whether a node runs them is
+# decided by iscsi_initiator_enabled and multipath_enabled, which
+# setup-iscsi-initiator.sh and setup-multipath.sh apply after this. A package
+# does not wait to be asked: a deb starts its daemon as it is configured, and an
+# rpm enables its units through the presets of the distribution and in its own
+# scriptlets. So what each of these units was before the packages went in is
+# written down, and put back after (remember_storage_units,
+# restore_storage_units). A node that had none of them ends the install with
+# none of them running, and a node whose image shipped multipathd up - the
+# ubuntu server images do - still has it up.
+#
+# Patterns, because the names are the distributions' to choose and they do not
+# stay still. A list written from the units of an ubuntu and of the rhel
+# documentation missed iscsi-starter.service, which the rpm of rhel 9 enables by
+# itself, and a node the variables were off for was left with it enabled
+STORAGE_UNIT_PATTERNS=('iscsi*' 'open-iscsi*' 'multipath*')
+declare -A storage_units_before
 
 # The arguments plan-rpm-install.py is given on this node: which packages are
 # the release's own and go in at their version whatever the node holds
@@ -161,6 +183,7 @@ main() {
 
 ubuntu2204_install() {
   require_packages_installable
+  remember_storage_units
   set_k8s_packages_path ubuntu22.04
   require_declared_packages ubuntu22.04 deb
   setup_deb_plan_args ubuntu22.04
@@ -184,6 +207,7 @@ ubuntu2204_install() {
 
   "$ki_opt_scripts_path/systemctl.sh" reload
 
+  restore_storage_units
   settle_units
 
   return 0
@@ -191,6 +215,7 @@ ubuntu2204_install() {
 
 ubuntu2404_install() {
   require_packages_installable
+  remember_storage_units
   set_k8s_packages_path ubuntu24.04
   require_declared_packages ubuntu24.04 deb
   setup_deb_plan_args ubuntu24.04
@@ -214,6 +239,7 @@ ubuntu2404_install() {
 
   "$ki_opt_scripts_path/systemctl.sh" reload
 
+  restore_storage_units
   settle_units
 
   return 0
@@ -247,6 +273,7 @@ rhel_install() {
   local os_dir=$1
 
   require_packages_installable
+  remember_storage_units
   set_k8s_packages_path "$os_dir"
   require_declared_packages "$os_dir" rpm
   setup_rpm_plan_args
@@ -262,7 +289,10 @@ rhel_install() {
   fi
   # iptables: iptables itself on 8, iptables-nft from 9 on. devel: the headers of
   # what came before, which only the rhel 8 bundle carries; empty on the others
-  dirs+=(iptables nftables docker nvidia-container-toolkit ethtool iproute socat devel)
+  # The iscsi initiator, multipath and the scsi tools beside them, before devel,
+  # which is last for the reason tools/build-bundle-packages.sh gives
+  dirs+=(iptables nftables docker nvidia-container-toolkit ethtool iproute socat)
+  dirs+=(iscsi-initiator-utils device-mapper-multipath sg3_utils lsscsi devel)
 
   local base="$ki_opt_bundle_path/linux-packages/$os_dir/$arch"
   rhel_require_installable "$base" "${dirs[@]}"
@@ -300,6 +330,7 @@ rhel_install() {
 
   "$ki_opt_scripts_path/systemctl.sh" reload
 
+  restore_storage_units
   settle_units
 
   return 0
@@ -744,6 +775,210 @@ settle_units() {
   # that could not change and rolled itself back. "kubeadm upgrade node" is what
   # rewrites that file, which is why the old binary has to keep running until
   # then. begin_apt keeps needrestart from doing the same thing from outside
+  return 0
+}
+
+# The units STORAGE_UNIT_PATTERNS match on this node as it is now, sockets
+# before the services they start, so that a service stopped below is not
+# started again by the socket beside it. A template unit is left out: it is
+# neither enabled nor running by itself
+storage_unit_names() {
+  local names
+  names=$(systemctl list-unit-files --no-legend --type=socket --type=service "${STORAGE_UNIT_PATTERNS[@]}" 2>/dev/null |
+    awk '$1 !~ /@/ { print $1 }')
+
+  grep '\.socket$' <<< "$names" || true
+  grep -v '\.socket$' <<< "$names" | grep . || true
+
+  return 0
+}
+
+# What each of those units is before a package is laid down: whether it is
+# enabled and whether it is active. A unit the node does not have yet is not
+# written down, and restore_storage_units reads that as neither, which is what
+# makes one rule cover both a node that had the packages and a node that did not
+remember_storage_units() {
+  local unit
+  while read -r unit; do
+    [[ -z $unit ]] && continue
+    storage_units_before[$unit]="$(storage_unit_enabled_word "$unit") $(storage_unit_active_word "$unit")"
+  done < <(storage_unit_names)
+
+  return 0
+}
+
+# Whether this node holds an iscsi session or a multipath map. Read from sysfs,
+# so that the answer does not depend on a daemon being up to give it
+storage_in_use() {
+  local path
+  for path in /sys/class/iscsi_session/session* /sys/block/dm-*/dm/uuid; do
+    [[ -e $path ]] || continue
+    [[ $path = */dm/uuid && $(< "$path") != mpath-* ]] && continue
+    echo "true"
+    return 0
+  done
+
+  echo "false"
+
+  return 0
+}
+
+# Puts every one of those units back to what remember_storage_units found, the
+# ones the packages brought with them included.
+#
+# Back down first: a unit that was not enabled is disabled again and one that
+# was not active is stopped again. A daemon that came up while the packages went
+# in is not stopped under a node that holds an iscsi session or a multipath map.
+# Nothing this installs makes either, so on such a node something else was using
+# the daemon, and whatever started it is not this script's to undo.
+#
+# Then back up, which is the half this did not have at first, on the belief that
+# none of these packages takes a unit down for good - a daemon restarted by its
+# own upgrade is active before and after. One does. The multipath-tools an
+# ubuntu 22.04 was released with (0.8.8-1ubuntu1) stops multipathd.socket and
+# nothing else as it is replaced, and the one that replaces it stops
+# multipathd.service and then asks for the service and the socket in one breath.
+# systemd does not open a socket whose service is already up, or on its way up
+# ("Socket service multipathd.service already active, refusing"), so the daemon
+# comes back and the socket does not: enabled and active before, enabled and
+# inactive after, until the node is next booted. Measured on the image of the
+# release, on both architectures. The package says of itself that it does this
+# to whatever is older than 0.8.8-1ubuntu1.22.04.3, and an image that already
+# holds the version of the bundle does not show it.
+#
+# So a unit that was active before and is not now is started again, and one
+# that was enabled and is not now is enabled again. Only a unit that was on the
+# node before is looked at for this, and only if it is still there: a unit a
+# package took away, or gave another name, is not one this can bring back, and
+# it is named rather than passed over in silence.
+#
+# The units are gone through in the order storage_unit_names gives, sockets
+# before services, both ways: a service stopped is not started again by the
+# socket beside it, and a socket is opened before the service it would
+# otherwise be refused under is started
+restore_storage_units() {
+  local in_use
+  in_use=$(storage_in_use)
+
+  local -A present=()
+  local unit enabled_before active_before
+  while read -r unit; do
+    [[ -z $unit ]] && continue
+    present[$unit]="true"
+    read -r enabled_before active_before <<< "${storage_units_before[$unit]:-disabled inactive}"
+
+    if [[ $active_before = "inactive" && $(storage_unit_active_word "$unit") = "active" && $in_use = "false" ]]; then
+      # A unit that refuses a stop by hand is one that came up as the
+      # dependency of another, and goes with it
+      if systemctl stop "$unit" 2>/dev/null; then
+        msg "[INFO] Unit[\"$unit\"] was started by its package and was not running before, so it is stopped again. whether this node runs it is decided by the variables of the node"
+      fi
+    fi
+    if [[ $enabled_before = "disabled" && $(storage_unit_enabled_word "$unit") = "enabled" ]]; then
+      systemctl disable "$unit" > /dev/null 2>&1
+      msg "[INFO] Unit[\"$unit\"] was enabled by its package and was not enabled before, so it is disabled again"
+    fi
+  done < <(storage_unit_names)
+
+  while read -r unit; do
+    [[ -z $unit || -z ${storage_units_before[$unit]:-} ]] && continue
+    read -r enabled_before active_before <<< "${storage_units_before[$unit]}"
+
+    if [[ $enabled_before = "enabled" && $(storage_unit_enabled_word "$unit") = "disabled" ]]; then
+      systemctl enable "$unit" > /dev/null 2>&1 || true
+      # A unit file that came back without an install section takes the enable
+      # and is no more enabled for it
+      if [[ $(storage_unit_enabled_word "$unit") = "enabled" ]]; then
+        msg "[INFO] Unit[\"$unit\"] was enabled before its package was laid down and was not after, so it is enabled again"
+      else
+        msg "[INFO] Unit[\"$unit\"] was enabled before its package was laid down and is not now, and it does not take being enabled, so it is left as it is"
+      fi
+    fi
+    if [[ $active_before = "active" && $(storage_unit_active_word "$unit") = "inactive" ]]; then
+      start_storage_unit_again "$unit" "$in_use"
+    fi
+  done < <(storage_unit_names)
+
+  for unit in "${!storage_units_before[@]}"; do
+    [[ -n ${present[$unit]:-} || ${storage_units_before[$unit]} = "disabled inactive" ]] && continue
+    msg "[INFO] Unit[\"$unit\"] was ${storage_units_before[$unit]/ / and } before the packages were laid down and is no longer a unit of this node, so there is nothing of it to put back"
+  done
+
+  return 0
+}
+
+# Starts a unit a package left stopped.
+#
+# A socket is the one that takes more than being asked. systemd refuses to open
+# a socket while the service it starts is up, and that is exactly how the socket
+# came to be closed, so the service is stopped, the socket opened, and the
+# service started again - the same restart the upgrade of the package had just
+# given the daemon, once more. On a node that holds an iscsi session or a
+# multipath map that is not done: a daemon that did not come back would leave
+# what the node holds with nobody watching its paths, which is a great deal
+# worse than a socket that stays closed until the next boot, and the socket is
+# only how a daemon that is not running gets started.
+#
+# Not every unit comes up for being asked, and none of these is this script's
+# to force: one whose condition is not met answers a start with success and
+# stays where it was, and one that refuses a start by hand comes up only as the
+# dependency of another. Both are said and left. A service this stopped itself
+# is another matter - the node had it running a moment ago - and the install
+# stops there
+start_storage_unit_again() {
+  local unit=$1
+  local in_use=$2
+
+  local stopped=()
+  local service
+  if [[ $unit = *.socket ]]; then
+    for service in $(systemctl show -p Triggers --value "$unit" 2>/dev/null); do
+      [[ $(storage_unit_active_word "$service") = "active" ]] || continue
+      if [[ $in_use = "true" ]]; then
+        msg "[INFO] Unit[\"$unit\"] was open before its package was laid down and was closed by it. it opens only while Unit[\"$service\"] is stopped, and this node holds an iscsi session or a multipath map, so the service is not stopped for it and the socket is left closed"
+        return 0
+      fi
+      systemctl stop "$service" 2>/dev/null && stopped+=("$service")
+    done
+  fi
+
+  systemctl start "$unit" 2>/dev/null || true
+
+  for service in "${stopped[@]}"; do
+    systemctl start "$service" ||
+      die "[ERROR] Unit[\"$service\"] was stopped so that Unit[\"$unit\"] could be opened again, and it did not start. the node was running it before the packages were laid down"
+  done
+
+  if [[ $(storage_unit_active_word "$unit") = "active" ]]; then
+    msg "[INFO] Unit[\"$unit\"] was running before its package was laid down and was stopped by it, so it is started again"
+  else
+    msg "[INFO] Unit[\"$unit\"] was running before its package was laid down and was stopped by it. it does not come up for being started, because its condition is not met or it does not take a start by hand, so it is left as it is"
+  fi
+
+  return 0
+}
+
+storage_unit_enabled_word() {
+  local unit=$1
+
+  if [[ $(systemctl is-enabled "$unit" 2>/dev/null) = "enabled" ]]; then
+    echo "enabled"
+  else
+    echo "disabled"
+  fi
+
+  return 0
+}
+
+storage_unit_active_word() {
+  local unit=$1
+
+  if systemctl -q is-active "$unit" 2>/dev/null; then
+    echo "active"
+  else
+    echo "inactive"
+  fi
+
   return 0
 }
 
