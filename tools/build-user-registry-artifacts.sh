@@ -112,6 +112,7 @@ main() {
   msg "[INFO] Wrote \"$ARCHIVE_PATH\""
   msg "[INFO] Carry it to the control node and push it with:"
   msg "[INFO]   ansible-playbook -i inventory.yml playbooks/push-user-registry-artifacts.yml -e archive=<path>"
+  msg "[INFO] -e archive can be left out when it stays here and setup.sh or upgrade.sh of this tree set up the control node"
 
   return 0
 }

@@ -99,7 +99,11 @@ main() {
   require_directory_exists "$ki_opt_root_path"
   validate_ki_opt_directory
 
-  [[ -n $source_path ]] && write_source
+  if [[ -n $source_path ]]; then
+    write_source
+  else
+    rm -f "$KI_OPT_SOURCE_PATH"
+  fi
 
   printf '%s\n' "$version" > "$KI_OPT_RELEASE_PATH"
 
@@ -118,13 +122,19 @@ main() {
 # Only the control node is given one, by setup.sh and upgrade.sh. The managed
 # nodes are set up from it by setup-k8s-installer.yml and
 # upgrade-k8s-installer.yml, which leave the control node out and have no
-# package to name, so without a path the file is left as it is.
+# package to name, so without a path the file is removed: a node that was the
+# control node once would otherwise keep naming the package of a release it no
+# longer holds, and take that archive the day it is the control node again.
 #
-# Readable by everyone, whatever the umask of root, since ansible reads it as
-# the user it runs as
+# The file is read with its end trimmed, by lookup('file') of the playbook and
+# by the TUI alike, so a path ending in a space is refused rather than read as
+# another one. 644 whatever the umask of root, since ansible reads it as the
+# user it runs as - which reaches it only when that user can enter the root
+# path too
 write_source() {
   [[ $source_path != /* ]] && die "[ERROR] Source path[\"$source_path\"] is not absolute"
   [[ $source_path == *$'\n'* ]] && die "[ERROR] Source path[\"$source_path\"] holds a newline"
+  [[ $source_path =~ [[:space:]]$ ]] && die "[ERROR] Source path[\"$source_path\"] ends in a space"
   require_directory_exists "$source_path"
 
   printf '%s\n' "$source_path" > "$KI_OPT_SOURCE_PATH"

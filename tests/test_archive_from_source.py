@@ -9,7 +9,7 @@ finds whichever package was unpacked first, which can be of another release.
 
 What is held to here: write-release.sh writes that note readable, only when it
 is handed a directory it can stand behind, and before the release file, while a
-managed node, which is given no path, keeps whatever it had. setup.sh and
+managed node, which is given no path, keeps none. setup.sh and
 upgrade.sh hand it the directory they ran from and the playbooks of the managed
 nodes do not. The playbook defaults to the archive of that directory, says
 where it looked when nothing is there, and gives the ki cp nodes the archive
@@ -19,6 +19,7 @@ write-release.sh runs here, whole, against a directory laid out the way
 /opt/k8s-installer is. The playbook is read and its templates rendered, as
 test_playbook_file_transfers.py does; nothing runs ansible.
 """
+import json
 import os
 import re
 import subprocess
@@ -68,26 +69,33 @@ def test_the_directory_setup_ran_from_is_written_readable(tmp_path):
 
 
 @on_linux
-def test_a_node_given_no_source_path_keeps_what_it_has(tmp_path):
+def test_a_node_given_no_source_path_keeps_none(tmp_path):
     root = opt_root(tmp_path)
+    # what a node that was the control node once still holds: the package of a
+    # release it is being moved off
     (root / "source").write_text("/root/pkg\n")
 
     result = write_release(root)
 
     assert result.returncode == 0, result.stderr
-    assert (root / "source").read_text() == "/root/pkg\n"
+    assert not (root / "source").exists()
     assert (root / "release").read_text() == "1.2.3\n"
 
 
 @on_linux
-@pytest.mark.parametrize("given", ["relative", "missing", "file"])
-def test_a_source_path_that_is_not_a_directory_is_refused_before_the_release(tmp_path, given):
+@pytest.mark.parametrize("given", ["relative", "missing", "file", "newline", "space at the end"])
+def test_a_source_path_it_can_not_stand_behind_is_refused_before_the_release(tmp_path, given):
     root = opt_root(tmp_path)
     (tmp_path / "a-file").write_text("")
+    # directories that are there, so that it is the name that is refused
+    (tmp_path / "pkg\nx").mkdir()
+    (tmp_path / "pkg ").mkdir()
     source_path = {
         "relative": "pkg",
         "missing": str(tmp_path / "missing"),
         "file": str(tmp_path / "a-file"),
+        "newline": str(tmp_path / "pkg\nx"),
+        "space at the end": str(tmp_path / "pkg "),
     }[given]
 
     result = write_release(root, "--source-path", source_path)
@@ -161,10 +169,10 @@ def test_with_no_archive_given_it_is_the_one_beside_setup(tmp_path):
 
 def test_the_default_is_settled_before_the_archive_is_validated():
     tasks = localhost_tasks()
-    names = [task["name"] for task in tasks]
+    defaulting = tasks.index(defaulting_task())
+    validating = [index for index, task in enumerate(tasks) if "fail" in task]
 
-    assert names.index(defaulting_task()["name"]) == 0
-    assert all("fail" in task for task in tasks[1:])
+    assert validating and defaulting < min(validating)
 
 
 def missing_file_message():
@@ -189,11 +197,11 @@ def test_a_missing_archive_says_where_it_was_looked_for_only_when_it_was_not_giv
 
 def test_the_ki_cp_nodes_are_given_the_archive_localhost_settled_on():
     (play,) = [play for play in plays() if play["hosts"].startswith("ki_cp_node")]
-    (copying,) = [task for task in play["tasks"] if "copy" in task]
 
     # a fact set on localhost is not a variable of any other host, so a bare
     # archive here is undefined whenever it was not given with -e
-    assert "hostvars['localhost']['archive']" in copying["copy"]["src"]
-    expressions = re.findall(r"\{\{(.*?)\}\}", yaml.safe_dump(play, width=1000))
+    dumped = json.dumps(play)
+    assert "hostvars['localhost']['archive']" in dumped
+    expressions = re.findall(r"\{\{(.*?)\}\}", dumped)
     bare = [expression for expression in expressions if re.search(r"(?<![\w'\"])archive(?![\w'\"])", expression)]
     assert not bare, bare

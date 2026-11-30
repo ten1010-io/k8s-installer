@@ -40,7 +40,8 @@
           No such file or directory of which path is "{{ archive }}"
           {%- if archive_from_source | default(false) %}. It was not given, so it
           is the archive beside setup.sh, in the directory {{ ki_opt_source_path }}
-          names. Put it there, or run with -e archive=<path>{% endif %}
+          names. Put it there, or run with -e archive=<path>. If it is there, the
+          user ansible runs as can not read that directory{% endif %}
       when: not (archive | ansible.builtin.expanduser) is exists
 
 - hosts: ki_cp_node:!broken_node

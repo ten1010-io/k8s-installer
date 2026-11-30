@@ -1369,8 +1369,9 @@ tools/build-user-registry-artifacts.sh
 나온 `ki-cp-user-registry-artifacts.tgz` 를 매체로 반입한 뒤, 제어 노드에서 밀어 넣습니다.
 `-e archive` 를 빼면 `setup.sh` 옆의 아카이브를 씁니다. 패키지에는 아카이브가 `setup.sh` 옆에 들어 있고,
 이 트리에서는 `tools/build-user-registry-artifacts.sh` 가 거기에 만듭니다. 어느 디렉토리인지는 `setup.sh` 와
-`upgrade.sh` 가 `/opt/k8s-installer/source` 에 적어 두므로, 옆에 다른 릴리스의 패키지를 풀어 두어도 지금
-설치된 릴리스의 것을 씁니다. 다른 곳에 둔 아카이브는 아래처럼 `-e archive` 로 줍니다.
+`upgrade.sh` 가 `/opt/k8s-installer/source` 에 적어 두므로, 옆에 다른 릴리스의 패키지를 풀어 두어도 마지막으로
+`setup.sh`·`upgrade.sh` 를 실행한 패키지의 것을 씁니다. 그 디렉토리에 새 패키지를 덮어 풀었다면 `upgrade.sh` 를
+먼저 실행합니다. 다른 곳에 둔 아카이브는 아래처럼 `-e archive` 로 줍니다.
 
 [source,shell]
 ----
@@ -1898,7 +1899,8 @@ tools/publish-bundle.sh --replace        # 스냅샷 덮어쓰기
 제어 노드가 인벤토리의 어느 노드인지는 `inventory.yml`의 `control_node_ih`가 선언합니다.
 옮기는 것은 그 선언 한 줄과 SSH 키뿐입니다. 플레이북이 돌 때마다 `ansible` 디렉토리와 함께
 `release.yml` 과 `reset.sh` 가 모든 `ki_cp_node` 에 동기화되므로, 옮겨 갈 노드에 이미 필요한
-것이 다 있습니다.
+것이 다 있습니다. 다만 `setup.sh` 를 실행한 디렉토리의 기록(`/opt/k8s-installer/source`)은 옮겨 가지 않으므로,
+인계받은 노드에서 `push-user-registry-artifacts.yml` 을 돌릴 때는 `-e archive` 를 줍니다.
 
 인계받을 `ki_cp_node`에서 `control_node_ih`를 그 노드로 바꾸고, 그 노드에서 ansible 을 실행할 사용자의
 SSH 키를 관리 노드에 심으면 됩니다. SSH 설정 스크립트는 ansible 디렉토리에 함께 동기화되므로 소스
