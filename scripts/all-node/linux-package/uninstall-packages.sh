@@ -72,8 +72,8 @@ parse_params "$@"
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
 RHEL8_SUPPORTED_MINOR_VERSION=10
-RHEL9_SUPPORTED_MINOR_VERSION=8
-RHEL10_SUPPORTED_MINOR_VERSION=2
+RHEL9_SUPPORTED_MINOR_VERSION=9
+RHEL10_SUPPORTED_MINOR_VERSION=3
 
 # Fixed by containerd rather than configurable. A node that needs it off the root
 # filesystem bind mounts it onto the ephemeral storage device instead, and

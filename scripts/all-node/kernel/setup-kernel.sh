@@ -118,7 +118,7 @@ parse_params "$@"
 # check-node-state.sh source
 source "$SCRIPT_DIR_PATH"/kernel-common.sh
 
-RHEL10_SUPPORTED_MINOR_VERSION=2
+RHEL10_SUPPORTED_MINOR_VERSION=3
 
 ki_opt_root_path=""
 ki_opt_scripts_path=""
