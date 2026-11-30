@@ -235,6 +235,63 @@ def test_one_directory_that_is_the_whole_install_is_planned_as_itself(host):
     assert "installed=2" in result.stdout
 
 
+# rpm as rpm_require_installable asks of it besides the test transaction: the
+# name of a package file, which here is the name of the file, and whether the
+# node holds a name, which it does when STUB_STATUS lists it
+RPM_QUERY_STUB = """#!/usr/bin/env bash
+if [[ $1 = -qp ]]; then
+  basename "${@: -1}" .rpm | tr -d '\\n'
+  exit 0
+fi
+if [[ $1 = -q ]]; then
+  grep -qx -- "$2" "$STUB_STATUS"
+  exit $?
+fi
+printf '%s\\n' "$*" >> "$STUB_LOG"
+"""
+
+REQUIRE_SCRIPT = """
+rpm_python() { printf '%s\\n' "$PYTHON"; }
+rpm_require_installable -- --facts "$FACTS" -- nfs-utils/nfs-utils.rpm nfs-utils/libnfsidmap.rpm
+echo "installable"
+"""
+
+
+def lay_nfs_utils_down_beside_a_newer_libnfsidmap(host):
+    # A node one minor ahead of the bundle: it holds libnfsidmap, which is built
+    # from the source of nfs-utils, newer than the bundle carries it
+    (host.bin / "rpm").write_text(RPM_QUERY_STUB)
+    host.rpm("nfs-utils/nfs-utils.rpm", srpm="nfs-utils-2.5.4-42.el9_8.src.rpm", evr="1:2.5.4-42.el9_8")
+    host.rpm("nfs-utils/libnfsidmap.rpm", srpm="nfs-utils-2.5.4-42.el9_8.src.rpm", evr="1:2.5.4-42.el9_8",
+             installed="newer", installed_evr="1:2.5.4-45.el9")
+
+
+def test_a_node_is_refused_when_the_package_a_directory_is_named_for_is_kept_out_and_absent(host):
+    # The plan leaves nfs-utils out with its source, rpm has no complaint since
+    # no package asks for it, and the install used to end well without it
+    lay_nfs_utils_down_beside_a_newer_libnfsidmap(host)
+
+    result = host.run("rpm-common.sh", REQUIRE_SCRIPT)
+
+    assert result.returncode != 0
+    assert 'package["nfs-utils"] from nfs-utils.rpm: source nfs-utils is kept' in result.stderr
+    assert "Nothing was changed" in result.stderr
+    assert "installable" not in result.stdout
+    assert host.calls() == []
+
+
+def test_a_package_a_directory_is_named_for_that_the_node_holds_is_kept_without_a_refusal(host):
+    # The same node once it has nfs-utils of its own minor: the source is kept,
+    # and there is nothing missing to refuse the node for
+    lay_nfs_utils_down_beside_a_newer_libnfsidmap(host)
+    host.status.write_text("nfs-utils\n")
+
+    result = host.run("rpm-common.sh", REQUIRE_SCRIPT)
+
+    assert result.returncode == 0, result.stderr
+    assert "installable" in result.stdout
+
+
 DEB_SCRIPT = """
 deb_plan_install python3.10/python3.10.deb python3/python3-minimal.deb python3/python3.deb python3.10-venv/python3.10-venv.deb
 deb_install_planned python3.10 -- python3.10/python3.10.deb

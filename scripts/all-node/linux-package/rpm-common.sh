@@ -204,12 +204,32 @@ rpm_require_installable() {
   plan=$(rpm_plan "${assume_args[@]}" "$@") || die "[ERROR] Failed to plan the rpms of the bundle"
 
   local to_install=()
+  local left_out=""
   local action
   local path
   local reason
+  local package
   while IFS=$'\t' read -r action path reason; do
     [[ $action = "install" ]] && to_install+=("$path")
+
+    # A package left out with its source is one the node does not need unless
+    # something says so, and rpm speaks for what the other packages need. It
+    # can not speak for the installer: the package a directory is named for is
+    # there because a script of this installer runs what it lays down, and the
+    # plan leaves it out like any other when the node holds another package of
+    # its source newer than the bundle - libnfsidmap beside nfs-utils on a node
+    # one minor ahead of the bundle. The install then ended well with no
+    # nfs-utils on the node, and the script that starts its services was the
+    # one to fail, naming this one
+    [[ $action = "skip" && $reason = "source "*" is kept: "* ]] || continue
+    package=$(rpm -qp --queryformat '%{NAME}' "$path" 2>/dev/null || true)
+    [[ -n $package && $package = "$(basename "$(dirname "$path")")" ]] || continue
+    rpm -q "$package" &>/dev/null && continue
+    left_out+="\tpackage[\"$package\"] from $(basename "$path"): $reason\n"
   done <<< "$plan"
+
+  [[ -n $left_out ]] &&
+    die "[ERROR] The bundle can not put a package this installer needs on this node, and the node does not hold it. Nothing was changed:\n${left_out}The node holds a package built from the same source newer than the bundle carries it, and the installer does not move a node back. Install the package from the repository of the node at the version the node is on, or use a bundle whose packages are at least as new as the node"
 
   [[ ${#to_install[@]} = 0 ]] && return 0
 
