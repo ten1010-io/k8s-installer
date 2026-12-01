@@ -153,7 +153,8 @@ require_python_packages_bundled() {
 # them, and used to be kept as it was on every later run, because only its being
 # there was looked at: the node then failed wherever the scripts first called
 # what was missing (reset-ntp-client.sh with no bin/jinja2, rc 127). Such a venv is
-# taken away here and made again from the bundle
+# taken away here and made again from the bundle. ki_venv_complete_cmd of
+# constant-vars.yml looks for the same programs and modules: change both together
 keep_existing_venv() {
   [[ ! -e $KI_OPT_VENV_PATH ]] && return 1
 
