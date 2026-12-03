@@ -16,7 +16,9 @@ def metrics(machine, tmp_path, config_text):
     config.write_text(config_text)
     lines = run(METRICS, machine, config=config)
 
-    return [line for line in lines if not line.startswith("#")]
+    # The vhost workers are written by the same script and are the tests of
+    # test_vhost_workers.py
+    return [line for line in lines if not line.startswith(("#", "ki_node_vhost_"))]
 
 
 def test_a_kernel_without_numa_sysfs_is_one_numa_node(tmp_path):

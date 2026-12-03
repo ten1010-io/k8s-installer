@@ -535,6 +535,15 @@ kubelet 을 재시작하면 남은 CPU 보다 많은 독점 CPU 를 쥔 컨테�
   가상머신이 도는 동안 그 노드는 메모리를 두 NUMA 노드 한 묶음으로 쓰므로 **한 노드짜리 Guaranteed 파드를
   더 받지 못합니다.** 파편화(양쪽에 GPU 가 하나씩 남은 상태에서 2장 요청)는 `restricted` 도 거부합니다.
   g4dn.metal 실측은 `docs/impl-notes.adoc` 에 있습니다
+* *가상머신을 돌리는 `static` 노드는 커널이 vhost 워커를 그 가상머신의 cgroup 에 넣어야 합니다.*
+  가상머신의 네트워크는 vhost 워커라는 커널 쪽 일꾼이 처리하고, 그 일꾼은 qemu 의 cgroup 에 들어가야 그
+  가상머신의 코어에서만 돕니다. cgroup v2 노드에서 5.16 미만 커널은 일꾼을 루트 cgroup 에 남겨 두므로,
+  네트워크 처리가 **예약 CPU 와 이웃 가상머신의 독점 코어**에서 돌고 예약을 작게 잡은 노드일수록 크게
+  밀립니다. 5.16 이상이면 되고, 우분투 22.04 는 HWE 커널(`linux-generic-hwe-22.04`), RHEL 9 는 9.5 이상이거나
+  9.4 의 커널 `5.14.0-427.15.1` 이상, 9.2(EUS)의 `5.14.0-284.64.1` 이상입니다. cgroup v1 로 도는 RHEL 8 은 해당하지 않습니다. 설치본은 거부하지 않고,
+  조건에 못 미치는 `static` 노드를 플레이북 끝에서 `[WARN]` 으로 알리며, 실제로 밖에 나와 있는 워커 수를
+  `ki_node_vhost_workers_outside_pod_cgroup` 으로 냅니다(<<노드 상태 메트릭>>). 커널을 바꾸는 것은 재부팅이라
+  사이트가 정합니다
 * *노드 라벨과 짝지어 쓰세요.* `static` 인데 아무도 그 노드로 보내지 않으면 쓸모가 없고, 라벨만
   붙고 `static` 이 아니면 거짓말입니다. `k8s_node_labels` 가 같은 파일에 있습니다
 ====
@@ -2477,6 +2486,14 @@ NOTE: 노드마다 놓이는 파일이 다릅니다. 커널 인자와 vfio-pci �
 반만 예약된 코어 수. NUMA 노드끼리 값이 다르거나 뒤가 0 이 아니면 그 노드가 내줄 수 있는 CPU 가
 NUMA 노드마다 다르거나 예약 스레드와 코어를 나눠 쓰는 파드가 생깁니다. `reservedSystemCPUs` 가 없는
 노드는 둘 다 내지 않습니다 — kubelet 이 스스로 고르는 CPU 는 이 파일에서 보이지 않습니다
+
+|`ki_node_vhost_workers` +
+`ki_node_vhost_workers_outside_pod_cgroup`
+|이 노드에 떠 있는 vhost 워커(가상머신 virtio NIC 의 네트워크를 처리하는 커널 쪽 일꾼, 이름 `vhost-<qemu pid>`)
+수 / 그중 cgroup 경로에 `kubepods` 가 없는 것의 수. 뒤가 0 이 아니면 그만큼의 워커가 가상머신의 코어가
+아니라 **노드의 아무 CPU** — 예약 CPU 와 다른 파드의 독점 코어까지 — 에서 돌고 있습니다. 커널이 그 워커를
+가상머신의 cgroup 에 넣지 않는 노드에서 생깁니다(<<kubelet 이 CPU 를 나눠 주는 방식>>). 가상머신이 없으면
+둘 다 0 입니다
 
 |`ki_node_vfio_pci_device_ids_declared` +
 `ki_node_vfio_pci_devices_present` +

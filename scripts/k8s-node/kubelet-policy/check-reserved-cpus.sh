@@ -97,6 +97,15 @@ parse_params "$@"
 # See reserved-cpus-common.sh
 source "$SCRIPT_DIR_PATH"/reserved-cpus-common.sh
 
+# What the kernel of this node is asked about, read once. Overridable so that
+# this can be checked against the kernel of another machine, the way the sysfs
+# paths of reserved-cpus-common.sh are. The type of the filesystem at
+# /sys/fs/cgroup is how get-cgroup-version.sh tells cgroup v2 from v1, and the
+# os-release only chooses which way out the line names
+KERNEL_RELEASE=${KERNEL_RELEASE:-$(uname -r)}
+CGROUP_FS_TYPE=${CGROUP_FS_TYPE:-$(stat -fc %T /sys/fs/cgroup 2>/dev/null || true)}
+OS_RELEASE_PATH=${OS_RELEASE_PATH:-/etc/os-release}
+
 # Says what is wrong with the cpus this node is to keep for the system, one line
 # each, and nothing when the set fits the machine.
 #
@@ -133,19 +142,27 @@ source "$SCRIPT_DIR_PATH"/reserved-cpus-common.sh
 # are given on the command line rather than read from the vars file of the node,
 # so that this can be asked at any time, including at the end of a run when that
 # file is gone
+#
+# Under the static policy it also says whether the kernel of the node keeps the
+# network of a virtual machine on the cpus of that virtual machine, whether or
+# not the node names a set. See report_vhost_kernel
 main() {
-  [[ -n $reserved_cpu_set ]] || exit 0
+  if [[ -n $reserved_cpu_set ]]; then
+    [[ -n $(online_cpu_list) ]] ||
+      die "[ERROR] node[\"$node\"] does not say which cpus it has online in file[\"$CPU_SYSFS_PATH/online\"]"
 
-  [[ -n $(online_cpu_list) ]] ||
-    die "[ERROR] node[\"$node\"] does not say which cpus it has online in file[\"$CPU_SYSFS_PATH/online\"]"
+    load_reserved_cpus "$reserved_cpu_set"
 
-  load_reserved_cpus "$reserved_cpu_set"
+    report_absent_cpus
 
-  report_absent_cpus
+    if [[ $cpu_manager_policy = "static" ]]; then
+      report_half_reserved_cores
+      report_numa_spread
+    fi
+  fi
 
   if [[ $cpu_manager_policy = "static" ]]; then
-    report_half_reserved_cores
-    report_numa_spread
+    report_vhost_kernel
   fi
 
   exit 0
@@ -211,6 +228,86 @@ report_numa_spread() {
   if [[ ${#counts[@]} -gt 1 ]]; then
     echo "[WARN] node[\"$node\"] kubelet_reserved_system_cpus[\"$reserved_cpu_set\"] does not reserve the same number of cpus on every numa node: $spread. the cpus left to hand out differ from one numa node to the next"
   fi
+
+  return 0
+}
+
+# Says so when the kernel of this node leaves the vhost workers of a virtual
+# machine outside the cgroup of the virtual machine.
+#
+# A vhost worker is what moves the network traffic of a virtio nic of a virtual
+# machine, one per queue, and it does that on whatever cpu it runs on. A node
+# that hands whole cores to virtual machines and keeps a small set for the
+# system counts on that work being done on the cores of the virtual machine it
+# is for, which is true when the worker is in the cgroup of the qemu that owns
+# it and so in its cpuset. Up to 5.15 the worker is a kernel thread that is put
+# there by cgroup_attach_task_all, which skips the cgroup v2 hierarchy, so under
+# cgroup v2 it stays in the root cgroup and may run on any cpu of the node - the
+# reserved ones and the exclusive cores of other pods included. 5.16 took the
+# skip out ("cgroup: cgroup-v1: do not exclude cgrp_dfl_root"), and from 6.4 the
+# worker is a thread of the qemu it serves. rhel 8 runs under cgroup v1, where
+# the worker is moved into every hierarchy the qemu is in.
+#
+# rhel 9 is 5.14 throughout and took the same commit by its own builds rather
+# than by version: every kernel of 9.5 and later (5.14.0-503 on) has it, and so
+# do the kernels a minor kept receiving after it came out - 9.4 from
+# 5.14.0-427.15.1 and 9.2 from 5.14.0-284.64.1, the z-stream of each. The
+# kernels of 9.0, 9.1 and 9.3 that are still published, and those of 9.2 and
+# 9.4 before those builds, leave the worker in the root cgroup. Each of those
+# was measured on ec2, and the changelog of the two z-stream kernels names the
+# commit at that build
+#
+# Reported rather than refused. A node that already runs virtual machines on
+# such a kernel works, and refusing the run would leave it as it is with nothing
+# else done; what it costs depends on how much network its virtual machines
+# move. ki_node_vhost_workers_outside_pod_cgroup of check-kubelet-policy.sh
+# counts the workers this has actually happened to
+report_vhost_kernel() {
+  local remedy
+
+  [[ $CGROUP_FS_TYPE = "cgroup2fs" ]] || return 0
+
+  if [[ $KERNEL_RELEASE =~ ^([0-9]+)\.([0-9]+) ]]; then
+    local major=$(( 10#${BASH_REMATCH[1]} ))
+    local minor=$(( 10#${BASH_REMATCH[2]} ))
+
+    if [[ $major -gt 5 ]] || [[ $major -eq 5 && $minor -ge 16 ]]; then
+      return 0
+    fi
+  fi
+
+  if [[ $KERNEL_RELEASE =~ ^5\.14\.0-([0-9]+)(\.([0-9]+))?[^-]*el9 ]]; then
+    local build=$(( 10#${BASH_REMATCH[1]} ))
+    local update=$(( 10#${BASH_REMATCH[3]:-0} ))
+
+    if [[ $build -ge 503 ]] ||
+       [[ $build -eq 427 && $update -ge 15 ]] ||
+       [[ $build -eq 284 && $update -ge 64 ]]; then
+      return 0
+    fi
+
+    case $build in
+    427) remedy="update the kernel of the node to 5.14.0-427.15.1 or later" ;;
+    284) remedy="update the kernel of the node to 5.14.0-284.64.1 or later, which rhel 9.2 eus carries, or the node to rhel 9.4 or later" ;;
+    *) remedy="update the node to rhel 9.4 with a kernel of 5.14.0-427.15.1 or later, or to rhel 9.5 or later" ;;
+    esac
+  elif [[ $(os_release_value ID) = "ubuntu" && $(os_release_value VERSION_ID) = "22.04" ]]; then
+    remedy="install the hwe kernel of ubuntu 22.04 (linux-generic-hwe-22.04) and reboot the node"
+  else
+    remedy="boot the node with a kernel of 5.16 or later"
+  fi
+
+  echo "[WARN] node[\"$node\"] kernel[\"$KERNEL_RELEASE\"] runs cgroup v2 and does not move the vhost workers of a virtual machine into the cgroup of the virtual machine, so the network of a virtual machine on this node is processed on any of its cpus, the reserved cpus and the exclusive cpus of other pods included. $remedy. metric[\"ki_node_vhost_workers_outside_pod_cgroup\"] counts the vhost workers this has happened to"
+
+  return 0
+}
+
+# A value of the os-release of the node without its quotes, and nothing when the
+# file or the key is not there
+os_release_value() {
+  [[ -f $OS_RELEASE_PATH ]] || return 0
+
+  grep -oP "^$1=\"?\K[^\"]*" "$OS_RELEASE_PATH" | head -1 || true
 
   return 0
 }

@@ -62,12 +62,24 @@ def two_sockets(tmp_path):
     return write_machine(tmp_path / "sys", numa_nodes, lambda cpu: {cpu % 48, cpu % 48 + 48})
 
 
-def run(script, machine, *args, config=None):
+def run(script, machine, *args, config=None, kernel=None):
+    """Runs a script against the machine.
+
+    The kernel it is told about is one whose vhost workers go into the cgroup of
+    their virtual machine, under cgroup v2, and with no task at all, so that what
+    a test of the cpus sees does not depend on the kernel of the machine running
+    the tests. kernel overrides those values, by the names of the variables.
+    """
     env = dict(os.environ,
                CPU_SYSFS_PATH=(machine / "cpu").as_posix(),
                NUMA_NODES_PATH=(machine / "node").as_posix(),
                KUBELET_CONFIG_PATH=(config or machine / "no-config.yaml").as_posix(),
+               KERNEL_RELEASE="6.8.0-90-generic",
+               CGROUP_FS_TYPE="cgroup2fs",
+               OS_RELEASE_PATH=(machine / "no-os-release").as_posix(),
+               PROC_PATH=(machine / "no-proc").as_posix(),
                LC_ALL="C.UTF-8")
+    env.update(kernel or {})
     result = subprocess.run([BASH, script.as_posix(), "--node", "node1", *args],
                             capture_output=True, text=True, env=env, check=False)
     assert result.returncode == 0, result.stderr
@@ -75,11 +87,12 @@ def run(script, machine, *args, config=None):
     return result.stdout.splitlines()
 
 
-def check(machine, reserved, policy="static", full_pcpus_only=False):
+def check(machine, reserved, policy="static", full_pcpus_only=False, kernel=None):
     return run(CHECK, machine,
                "--reserved-cpus", reserved,
                "--cpu-manager-policy", policy,
-               "--full-pcpus-only", str(full_pcpus_only).lower())
+               "--full-pcpus-only", str(full_pcpus_only).lower(),
+               kernel=kernel)
 
 
 def test_a_core_of_each_numa_node_with_its_threads_says_nothing(two_sockets):

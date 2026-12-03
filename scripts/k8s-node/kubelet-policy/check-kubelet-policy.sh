@@ -86,6 +86,10 @@ parse_params "$@"
 # paths of reserved-cpus-common.sh are
 KUBELET_CONFIG_PATH=${KUBELET_CONFIG_PATH:-/var/lib/kubelet/config.yaml}
 
+# Where the tasks of this node and the cgroup of each are read from. Overridable
+# for the same reason
+PROC_PATH=${PROC_PATH:-/proc}
+
 # How a set of cpus is laid over the cores and the numa nodes of this machine.
 # See reserved-cpus-common.sh
 source "$SCRIPT_DIR_PATH"/reserved-cpus-common.sh
@@ -111,6 +115,9 @@ source "$SCRIPT_DIR_PATH"/reserved-cpus-common.sh
 # to hand out. Read off the same file for the same reason: what is exported is
 # the set in force, which the inventory only says once it has been applied. See
 # reserved_metrics_text
+#
+# So are the vhost workers of the virtual machines of the node and how many of
+# them are outside the cgroup of a pod. See vhost_metrics_text
 main() {
   local cpu_static=0
   local memory_static=0
@@ -151,6 +158,7 @@ policy_of() {
 print_metrics() {
   metrics_text "$1" "$2" "$3"
   reserved_metrics_text
+  vhost_metrics_text
 
   return 0
 }
@@ -207,6 +215,81 @@ reserved_metrics_text() {
   return 0
 }
 
+# The vhost workers of this node, and those of them that are not in the cgroup of
+# a pod.
+#
+# A vhost worker moves the network traffic of a virtio nic of a virtual machine
+# and does that on whatever cpu it runs on. In the cgroup of the qemu it serves
+# it runs on the cpus of that virtual machine; outside it, on any cpu of the
+# node - the ones kubelet keeps for the system and the exclusive cores of other
+# pods included. Which of the two a node gets is decided by its kernel, and
+# check-reserved-cpus.sh says at the end of a run when the kernel is one that
+# leaves them out. This counts what has actually happened, on the node as it
+# runs now.
+#
+# A worker is a task named vhost-<pid of the qemu>, in one of two shapes. Up to
+# 6.3 it is a kernel thread of its own, a child of kthreadd, and shows as a
+# process. From 6.4 it is a thread of the qemu and shows only among the tasks of
+# that process. Both are a task under /proc/<pid>/task/, so that is where they
+# are looked for, and the cgroup asked is that of the task. A node with no
+# virtual machine writes 0 for both, which is a value and not a missing series
+vhost_metrics_text() {
+  local comm_path
+  local comm
+  local cgroup
+  local workers=0
+  local outside=0
+
+  for comm_path in "$PROC_PATH"/[0-9]*/task/[0-9]*/comm; do
+    # A task that ended since the glob was expanded is one there is nothing to
+    # say about
+    { read -r comm < "$comm_path"; } 2>/dev/null || continue
+    [[ $comm =~ ^vhost-[0-9]+$ ]] || continue
+    cgroup=$(cpu_cgroup_of "${comm_path%/comm}"/cgroup) || continue
+
+    workers=$(( workers + 1 ))
+    [[ $cgroup = *kubepods* ]] || outside=$(( outside + 1 ))
+  done
+
+  cat <<EOF
+# HELP ki_node_vhost_workers The vhost workers of this node, which move the network traffic of its virtual machines
+# TYPE ki_node_vhost_workers gauge
+ki_node_vhost_workers $workers
+# HELP ki_node_vhost_workers_outside_pod_cgroup The vhost workers of this node that are not in the cgroup of a pod, and so run on any of its cpus
+# TYPE ki_node_vhost_workers_outside_pod_cgroup gauge
+ki_node_vhost_workers_outside_pod_cgroup $outside
+EOF
+
+  return 0
+}
+
+# The cgroup that decides which cpus a task runs on, as the cgroup file of the
+# task says. Under cgroup v2 that is the one line 0::<path>. Under cgroup v1 it
+# is a line per hierarchy, and the one that holds the cpus is that of cpuset,
+# which is taken over the line of v2 when a node mounts both. Fails when the
+# task is gone
+cpu_cgroup_of() {
+  local line
+  local unified=""
+  local cpuset=""
+  local cpuset_line='^[0-9]+:([^:]*,)?cpuset(,[^:]*)?:(.*)$'
+  local unified_line='^0::(.*)$'
+
+  {
+    while IFS= read -r line; do
+      if [[ $line =~ $cpuset_line ]]; then
+        cpuset=${BASH_REMATCH[3]}
+      elif [[ $line =~ $unified_line ]]; then
+        unified=${BASH_REMATCH[1]}
+      fi
+    done < "$1"
+  } 2>/dev/null || return 1
+
+  echo "${cpuset:-$unified}"
+
+  return 0
+}
+
 # Replaced rather than appended to, and moved into place, because a collector
 # reads whatever is there when it is scraped. check-kernel-args.sh is the same
 # shape for the same reason
@@ -216,6 +299,7 @@ write_metrics_file() {
   {
     metrics_text "$1" "$2" "$3"
     reserved_metrics_text
+    vhost_metrics_text
   } > "$metrics_path".tmp
 
   chmod 0644 "$metrics_path".tmp

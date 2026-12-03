@@ -18,7 +18,15 @@
 #
 # That is why the values are given to the script as arguments rather than read
 # from the vars file of the node. check-kernel-args.yml is the same shape for
-# the same reason
+# the same reason.
+#
+# Every static node is asked as well, whether or not it names a set, for whether
+# its kernel keeps the vhost workers of a virtual machine in the cgroup of the
+# virtual machine. A kernel that does not is a node whose reserved cpus and
+# exclusive cores carry the network of every virtual machine on it, and that is
+# said here for the same reason as the rest: the node works, and replacing its
+# kernel is a reboot the site decides on. See report_vhost_kernel of
+# check-reserved-cpus.sh
 - hosts: k8s_node:!broken_node
   gather_facts: false
   any_errors_fatal: true
@@ -27,14 +35,14 @@
       shell: >-
         sudo {{ ki_opt_scripts_path }}/k8s-node/kubelet-policy/check-reserved-cpus.sh
         --node {{ inventory_hostname }}
-        --reserved-cpus {{ kubelet_reserved_system_cpus | string | quote }}
+        --reserved-cpus {{ ('' if kubelet_reserved_system_cpus is none else kubelet_reserved_system_cpus) | string | quote }}
         --cpu-manager-policy {{ kubelet_cpu_manager_policy }}
         --full-pcpus-only {{ kubelet_cpu_manager_full_pcpus_only | lower }}
       register: shell_result
       changed_when: false
-      when: kubelet_reserved_system_cpus is not none
+      when: kubelet_reserved_system_cpus is not none or kubelet_cpu_manager_policy == 'static'
 
-    - name: Report how the reserved cpus of this node are laid over its cores and numa nodes
+    - name: Report what the reserved cpus and the kernel of this node leave to be desired
       debug:
         msg: "{{ shell_result.stdout_lines }}"
       when:

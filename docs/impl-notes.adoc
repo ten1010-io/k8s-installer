@@ -1792,6 +1792,82 @@ sysfs 픽스처로 봅니다.
 두 시리즈를 내지 않았습니다. 2 NUMA 실물(m5.16xlarge)에서는 적용할 때마다 타이머가 쓴 파일이 `0,32,16,48` 에
 `{numa="0"} 2` · `{numa="1"} 2` · `half_cores 0`, `0,32,1,16` 에 `3` · `1` · `2`, `0,32` 에 `2` · `0` · `0` 이었습니다.
 
+=== vhost 워커는 커널이 가상머신의 cgroup 에 넣어야 합니다
+
+예약 CPU 를 작게(NUMA 노드당 한 코어) 잡는 것은 "가상머신의 네트워크 처리는 그 가상머신의 코어에서
+돈다" 는 전제 위에서만 맞습니다. 그 처리를 하는 것이 vhost 워커(`vhost-<qemu pid>`)이고, 워커가 qemu 의
+cgroup 에 들어가야 그 cpuset 에 갇힙니다. 커널 소스로 본 사정:
+
+* 5.15 까지 워커는 `kthread_create` 로 만든 커널 스레드이고 `cgroup_attach_task_all` 로 qemu 의 cgroup 에
+  옮겨지는데, 그 함수가 `if (root == &cgrp_dfl_root) continue;` 로 cgroup v2 계층을 건너뜁니다. 그래서
+  cgroup v2 노드에서는 루트 cgroup(`0::/`)에 남고 허용 CPU 가 노드 전체입니다.
+* 5.16 의 `cgroup: cgroup-v1: do not exclude cgrp_dfl_root` 가 건너뜀을 뺐습니다. 6.4 부터는
+  `kernel/vhost_task.c` 로 워커가 qemu 의 스레드(`CLONE_VM | CLONE_THREAD`)가 되어 처음부터 같은 cgroup
+  입니다 — `/proc/<pid>` 에는 안 보이고 `/proc/<qemu pid>/task/<tid>` 에만 있습니다.
+* RHEL 9 는 전부 5.14 이고 이 커밋을 버전이 아니라 **빌드**로 들였습니다. CentOS Stream 9 소스로는 `5.14.0-428`
+  까지 건너뜀이 있고 `-450` 부터 없으며, 출시본으로는 9.5(`5.14.0-503`) 이상 전부입니다. 그 전 마이너 중 z-stream
+  을 계속 받은 둘에도 백포트됐습니다 — 9.4 는 `5.14.0-427.15.1`, 9.2(EUS)는 `5.14.0-284.64.1` 부터(두 커널의 rpm
+  changelog 에 `cgroup: cgroup-v1: do not exclude cgrp_dfl_root` [RHEL-32716 / RHEL-32635 · RHEL-31381] 가 그
+  빌드로 적혀 있습니다). `vhost_task` 는 없어 커널 스레드 그대로 옮겨집니다. RHEL 10(6.12 기반)은 기본값이 커널 스레드(`VHOST_FORK_OWNER_KTHREAD`)지만
+  건너뜀이 없어 옮겨집니다. RHEL 8 은 설치본이 cgroup v1 로 띄우고, v1 계층에는 옮겨집니다.
+
+우분투 22.04 GA 커널(5.15, cgroup v2)의 VM 노드를 가상머신으로 채우고 네트워크 부하를 걸었을 때 vhost 워커가
+루트 cgroup 에 있었고 예약 CPU 를 평균 22~27%(최악 60~81%) 쓰며 이웃 가상머신의 독점 코어에서도 돌았습니다.
+EC2 의 6.8 에서는 갇혀 있었습니다.
+
+예약을 키우는 대신 커널 조건을 두기로 했습니다. 다만 거부하지 않습니다 — 이미 가상머신이 도는 노드를
+런 한 번에 멈춰 세우게 되고, 커널을 바꾸는 것은 재부팅이라 사이트가 정할 일입니다. 두 가지를 냅니다.
+
+* `check-reserved-cpus.sh` 가 `static` 노드에서(예약 집합을 적지 않은 노드 포함) 조건을 보고 런 끝에
+  `[WARN]` 을 냅니다. cgroup v1 이면 없음, v2 이고 커널 5.16 이상이면 없음, v2 이고 `.el9` 커널이면
+  `5.14.0-<n>.<z>` 가 `n` ≥ 503, 또는 `427.15` 이상, 또는 `284.64` 이상이면 없음, 그 밖은 보고 — 노드 이름,
+  커널, 맞추는 길(우분투 22.04 는 HWE, RHEL 9.4 는 `427.15.1` 이상, 9.2 는 `284.64.1` 이상, 그 밖의 RHEL 9 는 9.4
+  최신 커널이나 9.5 이상, 그 밖은 5.16 이상). 노드에서 판단하는 까닭은 `get-os-info.sh` 의 `kernel_version` 이
+  앞 두 자리(`5.14`)만 남겨 RHEL 9 의 빌드를 가를 수 없어서입니다. 그 형식은 다른 검사가 쓰므로 두었습니다.
+  cgroup 판단은 `get-cgroup-version.sh` 와 같이 `/sys/fs/cgroup` 의 파일시스템 종류(`cgroup2fs`)로 합니다.
+* `check-kubelet-policy.sh` 가 `ki_node_vhost_workers` 와 `ki_node_vhost_workers_outside_pod_cgroup`
+  (cgroup 경로에 `kubepods` 가 없는 것)을 냅니다. 커널 버전이 아니라 실제로 일어난 일을 셉니다 — 커널
+  조건은 짐작이고 이것은 측정입니다. 두 모양을 모두 보려고 `/proc/*/comm` 이 아니라
+  `/proc/*/task/*/comm` 을 돌고, cgroup 도 그 태스크의 것을 읽습니다. cgroup v1 노드에서는 CPU 를
+  가르는 cpuset 계층의 줄을 봅니다.
+
+테스트를 위해 커널 릴리스·cgroup 종류·os-release·`/proc` 를 `KERNEL_RELEASE`·`CGROUP_FS_TYPE`·
+`OS_RELEASE_PATH`·`PROC_PATH` 로 덮어쓸 수 있습니다(`tests/test_vhost_workers.py`).
+
+*실기에서* (2026-12-03, 두 스크립트만 복사해 출력을 본 것). 우분투 22.04 · `5.15.0-191-generic` · cgroup v2 ·
+`static` · 가상머신 넷인 노드: 보고 한 줄(HWE 커널을 맞추는 길로), `ki_node_vhost_workers 4`,
+`ki_node_vhost_workers_outside_pod_cgroup 4` — 네 워커 모두 `PPid 2` 의 커널 스레드이고 `0::/` 였습니다.
+태스크 1163 개에 메트릭 스크립트 0.1초. EC2 의 `6.8.0-1070-aws`(가상머신 없음)는 줄 없음, 둘 다 0.
+
+*커널별로* (2026-12-03, EC2 c5.xlarge, 모두 cgroup v2). 소유자 프로세스 둘을 띄웠습니다 — 하나는
+`systemd-run --slice=kubepods-test.slice`(경로에 `kubepods`), 하나는 `ki-other.slice`. 우분투에서는
+`qemu-system-x86_64 -netdev tap,…,vhost=on -device virtio-net-pci`(TCG, `-S`)로, 그리고 모든 기계에서
+`/dev/vhost-net` 을 열어 `VHOST_SET_OWNER` 만 부르는 파이썬 세 줄로. 워커는 qemu 가 netdev 를 만들 때 부르는
+바로 그 ioctl 에서 생기므로 게스트도 KVM 도 필요 없고, 우분투 두 커널에서 두 방법의 결과가 같았습니다(RHEL 의
+`qemu-kvm` 은 TCG 가 없어 KVM 없이는 뜨지 않습니다). 기대는 "가두는" 커널이 `workers 2` · `outside 1`(밖의
+것만), "새는" 커널이 `2` · `2` 입니다.
+
+[cols="3,3,1,1"]
+|===
+|커널 |워커의 모양 · cgroup |outside |보고
+
+|`6.8.0-1070-aws` (우분투 22.04) |qemu 의 스레드(`/proc/<qemu>/task/<tid>`, PPid 1), qemu 의 cgroup |1 |없음
+|`5.15.0-204-generic` (우분투 22.04 GA) |독립 커널 스레드(PPid 2), `0::/` |2 |HWE
+|`5.14.0-70.30.1.el9_0` |커널 스레드, `0::/` |2 |있음
+|`5.14.0-284.30.1.el9_2` |커널 스레드, `0::/` |2 |있음
+|`5.14.0-284.117.1.el9_2` (9.2 EUS) |커널 스레드, 소유자의 cgroup |1 |없음
+|`5.14.0-362.24.1.el9_3` |커널 스레드, `0::/` |2 |있음
+|`5.14.0-427.13.1.el9_4` (9.4 GA) |커널 스레드, `0::/` |2 |있음
+|`5.14.0-427.16.1` · `.18.1` · `.22.1` · `.26.1` · `.42.1` · `.126.1` (9.4) |커널 스레드, 소유자의 cgroup |1 |없음
+|`5.14.0-570.141.1.el9_6` |커널 스레드, 소유자의 cgroup |1 |없음
+|===
+
+처음 규칙은 소스만 보고 "9.5(`503`) 미만이면 보고" 였고, 지금 받는 9.4 AMI 의 `427.126.1` 에서 워커가 옮겨지는
+것을 보고 틀린 것을 알았습니다. 위 표처럼 9.4 커널을 바꿔 가며 좁혀 `427.13.1` ✗ / `427.16.1` ✓ 를 얻고,
+그 사이의 changelog 에서 `427.15.1` 을 찾았습니다. 9.2 는 지금 받을 수 있는 가장 최근 9.2 AMI(`284.117.1`)에서
+✓, RHUI 의 마지막 비 EUS 커널(`284.30.1`)에서 ✗ 이고 changelog 로 `284.64.1` 입니다. 9.0 의 EUS 후기 커널은
+받을 길이 없어 보지 못했고 규칙은 보고 쪽에 둡니다.
+
 === 5.16 미만 커널은 NUMA 노드별 문법을 모릅니다
 
 `hugepages=<node>:<count>,…` 는 리눅스 5.16 이 더한 문법입니다 (`mm/hugetlb.c`, "hugetlbfs: extend
