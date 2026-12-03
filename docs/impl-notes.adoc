@@ -1761,7 +1761,7 @@ k8s 1.36.4). `/var/lib/kubelet/config.yaml` 에 직접 적고 재기동:
 1.35.8 그대로였습니다. 노드가 돌고 있는 집합(`0,32`)으로는 검사를 지나 스냅샷과 레지스트리 단계로
 넘어갔습니다. 이 클러스터에서는 거기서 멈췄습니다 — 컨트롤 플레인이 한 대라 그 노드를 로드밸런서에서 뺀
 뒤의 드레인이 `Unable to connect to the server: EOF` 로 끝나고, 이것은 이 검사와 무관한 한 대짜리 클러스터의
-한계입니다.
+한계입니다. 이 한계는 뒤에 <<백엔드의 하나뿐인 서버는 빼지 않습니다>> 로 고쳤습니다.
 
 완주는 컨트롤 플레인 세 대와 워커 한 대(t3, 워커는 처음부터 `static` · `full-pcpus-only` · `"0,2"`)로
 따로 봤습니다(같은 날). 1.35.8 로 세운 뒤 `upgrade-cluster.yml` 이 13분에 rc 0 — 워커에서 검사가 통과하고,
@@ -2242,6 +2242,151 @@ haproxy 이미지가 socat 을 가지고 있어서, `docker compose exec` 로 �
 ki cp 노드는 각자 제 로드밸런서를 돌리고 VIP 는 언제든 옮겨 갈 수 있습니다. 한 노드에서만
 빼 두면 VIP 가 옮겨 간 순간 아직 빼지 않은 로드밸런서가 그 백엔드로 다시 보냅니다. 노드를
 정말로 뺀 상태는 모든 ki cp 노드에서 `drain` 한 상태입니다.
+
+=== 백엔드의 하나뿐인 서버는 빼지 않습니다
+
+`lb-admin.sh drain` 은 그 로드밸런서에서 다른 서버가 하나도 `UP` 이 아닐 때 두 경우를 나눕니다.
+
+* 백엔드에 다른 서버가 아예 없으면(컨트롤 플레인 노드가 하나인 클러스터) 상태를 바꾸지 않고
+  `[INFO]` 한 줄로 그렇게 말한 뒤 성공으로 끝납니다.
+* 다른 서버는 있는데 모두 `UP` 이 아니면(다른 apiserver 가 내려가 있는 클러스터) 빼지 않고
+  `[ERROR]` 로 실패합니다. 메시지에 다른 서버들의 상태를 함께 적습니다.
+
+마지막 서버를 빼면 백엔드에 새 연결을 줄 곳이 없어집니다. VIP 로 오는 것은 전부 닿지 못하고,
+호출하는 쪽이 바로 다음에 하는 일이 VIP 를 거치는 `kubectl drain` 입니다. 그래서 노드를 다루는
+플레이북이 그 노드를 손대기도 전에 `Unable to connect to the server: EOF` 로 멈추고, rescue 의
+uncordon 도 같은 이유로 실패합니다. 컨트롤 플레인이 한 대뿐이면 빼지 않고 두어도 잃는 것이
+없습니다. apiserver 가 재시작하는 동안 실패하는 요청은 다른 서버가 없으니 빼 두었어도 갈 곳이
+없었습니다. containerd 재시작처럼 apiserver 컨테이너가 그대로 살아 있는 작업에서는 오히려 API 가
+내내 닿습니다.
+
+다른 apiserver 가 내려가 있는 클러스터는 다릅니다. 그동안 클러스터는 이 노드 하나로 서비스하고
+있고, 호출하는 플레이북은 곧 이 노드의 apiserver 를 재시작하거나 재부팅하거나 etcd 조각 모음으로
+막습니다. 빼지 않고 그대로 진행하면 그동안 클러스터 전체의 API 가 끊기고, 노드가 돌아오지 못하면
+남는 apiserver 가 없습니다. 마지막 서버를 빼던 때에는 그 뒤의 `EOF` 가 우연히 run 을 노드를
+손대기 전에 멈춰 주었습니다. 지금은 같은 자리에서 이유를 말하고 멈춥니다. rescue 는 `ready` 로
+되돌리므로 남는 상태는 없습니다. 여섯 플레이북 가운데 컨테이너 런타임 설정과 재부팅은 그보다
+앞에서 `check-k8s-cluster-healthy.sh` 를 묻지만, 그것은 다른 노드가 NotReady 로 보인 뒤에야
+멈춥니다. apiserver 만 내려간 노드는 한동안 Ready 로 남으므로 그사이에는 이 거부가 그 둘도 막고,
+나머지 넷은 늘 이 거부에 기댑니다.
+
+판단을 호출하는 플레이북이 아니라 이 스크립트에 둔 이유는 둘입니다.
+
+* 노드를 로드밸런서에서 빼는 플레이북이 여섯입니다(업그레이드, 컨트롤 플레인 설정, 컨테이너
+  런타임 설정, 재부팅, 인증서 갱신, etcd 조각 모음). 조건을 각자 붙이면 다음에 생기는 일곱째가
+  같은 결함을 다시 갖고 나옵니다. 컨테이너 런타임 설정 플레이북이 실제로 그렇게 나중에 생겨
+  이 결함을 가졌습니다.
+* 인벤토리의 컨트롤 플레인 노드 수는 지금 어느 apiserver 가 답하는지도, 어느 로드밸런서에
+  묻고 있는지도 말하지 않습니다. 세 대 가운데 둘이 내려가 있어도 수는 셋입니다. 로드밸런서가
+  스스로 내놓는 `show stat` 의 서버 목록과 `status` 를 한 번 읽어 둘 다 판단합니다. `UP 1/3`
+  처럼 체크가 실패하기 시작했지만 아직 트래픽을 받는 서버도 `UP` 으로 셉니다.
+
+==== 2026-12-03 검수
+
+EC2 ap-northeast-2, Ubuntu 22.04.5 t3.xlarge 두 대, 1.36.4, flannel, `ki_cp_ha_mode: false`. ki cp 노드는
+node1 하나이고, 컨트롤 플레인을 node1 하나로 세웠다가 `add-node.yml` 로 node2 를 더해 둘로
+만들었습니다. node2 의 apiserver 는 static pod manifest 를 옮겨 내렸습니다. 바꾼 변수는
+`containerd_device_ownership_from_security_context`(컨테이너 런타임 설정)와 `k8s_apiserver_extra_args`
+의 `profiling`(컨트롤 플레인 설정)이고 `update-cluster.yml` 로 적용했습니다.
+
+[cols="2,1,3",options="header"]
+|===
+| 경우 | 결과 | 본 것
+
+| 컨트롤 플레인 1, 고치기 전, `update-cluster.yml` (containerd 변수)
+| rc 2, 57초
+| 로드밸런서에서 node1 을 뺀 뒤 drain 과 rescue 의 uncordon 이 모두 `EOF`. 노드는 cordon 되지 않았고 설정도 그대로
+
+| 컨트롤 플레인 1, `lb-admin.sh drain node1`
+| rc 0
+| `it is the only server of the backend` 를 남기고 `UP` 유지, VIP 로 `/readyz` ok
+
+| 컨트롤 플레인 1, `update-cluster.yml` (containerd 변수)
+| rc 0, 78초
+| 로드밸런서 `drain` → drain → containerd 재시작 → uncordon 을 지나 설정이 바뀜
+
+| 컨트롤 플레인 2, 둘 다 `UP`, `drain node1`
+| rc 0
+| node1 `DRAIN`, VIP 로는 node2 가 답함. `ready` · `wait-ready` 로 되돌아옴
+
+| 컨트롤 플레인 2, node2 의 apiserver 를 내림, `drain node1`
+| rc 1
+| `no other server of the backend is UP (node2[DOWN])` 로 거부, node1 `UP` 유지, VIP 로 API 계속 닿음
+
+| 같은 상태, `update-cluster.yml` (`profiling`)
+| rc 2, 30초
+| 컨트롤 플레인 설정 플레이북이 로드밸런서에서 빼는 태스크에서 위 메시지로 멈춤. node1 의
+  kube-apiserver manifest 는 md5 그대로, rescue 의 `ready` 뒤 `UP`
+
+| 같은 상태, `update-cluster.yml` (containerd 변수)
+| rc 2, 35초
+| 그보다 앞의 `check-k8s-cluster-healthy.sh` 에서 멈춤(node2 NotReady)
+
+| node2 를 되살린 뒤 `update-cluster.yml` (`profiling`)
+| rc 0, 315초
+| 노드마다 `drain` → 설정 → 재시작 → `ready` → `wait-ready`, 두 노드 manifest 모두 `--profiling=false`
+|===
+
+==== 2026-12-04 검수: 나머지 플레이북과 HA
+
+같은 구성으로 처음부터 컨트롤 플레인 두 대인 클러스터 셋을 세워 나란히 봤습니다. 업그레이드를 볼
+클러스터는 1.35 로 세웠습니다. 스냅샷 릴리스는 `check-cluster-upgradable.yml` 이 업그레이드를
+거부하므로, 업그레이드는 그 import 한 줄만 뺀 `upgrade-cluster.yml` 사본으로 돌렸습니다. HA 는
+`ki_cp_ha_mode: true`, `ki_cp_ha_mode_vip_carrier: "aws-eni"`, ki cp 노드 둘(로드밸런서 둘)입니다.
+
+[cols="2,1,3",options="header"]
+|===
+| 경우 | 결과 | 본 것
+
+| `renew-certs.yml`
+| rc 0, 138초
+| 인증서 만료일이 갱신됨
+
+| 같은 것, node2 의 apiserver 를 내림
+| rc 2, 24초
+| node1 을 로드밸런서에서 빼는 태스크에서 거부. `apiserver.crt` 는 md5 그대로, API 계속 닿음
+
+| `defrag-etcd.yml`
+| rc 0, 28초
+|
+
+| 같은 것, node2 의 apiserver 를 내림
+| rc 2, 24초
+| 같은 자리에서 거부, `defrag-etcd.sh` 태스크는 한 번도 돌지 않음
+
+| 업그레이드 1.35.8 → 1.36.4, node2 의 apiserver 를 내림
+| rc 2, 33초
+| 같은 자리에서 거부. 두 노드 모두 1.35.8, node1 은 cordon 되지 않음
+
+| 같은 것, node2 를 되살린 뒤
+| rc 0, 567초
+| 두 노드 모두 1.36.4, 노드마다 로드밸런서 `drain` 을 지남
+
+| `reboot-nodes.yml -e node=node2`, node1 의 apiserver 를 내림
+| rc 2, 26초
+| node1 이 아직 Ready 여서 `check-k8s-cluster-healthy.sh` 를 지나고, node2 를 빼는 태스크에서 거부.
+  node2 는 재부팅되지 않음
+
+| 같은 것, node1 을 되살린 뒤
+| rc 0, 114초
+| node2 가 재부팅되고 둘 다 Ready
+
+| HA, 둘 다 `UP`, `update-cluster.yml` (`profiling`)
+| rc 0, 316초
+| 노드마다 두 로드밸런서 모두에서 `drain` → … → `ready`
+
+| HA, node2 의 apiserver 를 내림, 두 로드밸런서에서 `drain node1`
+| rc 1, rc 1
+| 두 로드밸런서가 각자 `node2[DOWN]` 을 보고 거부
+
+| HA, 같은 상태, `update-cluster.yml` (`profiling` 되돌림)
+| rc 2, 38초
+| 두 로드밸런서 모두에서 거부, manifest md5 그대로, rescue 뒤 둘 다 `UP`
+
+| HA, node2 를 되살린 뒤 같은 것
+| rc 0, 255초
+| 두 노드 manifest 에서 `--profiling=false` 가 빠짐
+|===
 
 == 모니터링
 
