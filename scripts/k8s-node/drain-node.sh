@@ -81,6 +81,10 @@ parse_params "$@"
 # enough that a drain nothing is going to let through is reported rather than
 # waited on
 DRAIN_TIMEOUT=5m
+# Seconds to keep asking the apiserver before a drain. Long enough for the vip to
+# settle after keepalived or the load balancer has been restarted, short enough
+# that an apiserver that is gone is reported well before kubectl drain would have
+APISERVER_REACH_TIMEOUT=30
 
 ki_opt_root_path=""
 ki_opt_scripts_path=""
@@ -106,11 +110,42 @@ main() {
 
   local knn=${args[0]}
 
+  require_k8s_apiserver_reachable "$knn"
+
   if [[ $cordon_only = "true" ]]; then
     cordon_k8s_node "$knn"
   else
     drain_k8s_node "$knn"
   fi
+
+  return 0
+}
+
+# Asked before anything else, so that an apiserver out of reach is reported as
+# that. kubectl drain retries the discovery of the api for most of a minute and
+# then fails with the same exit code as a drain that ran out of time, which the
+# message below would put down to a PodDisruptionBudget or a pod no controller
+# owns - and send whoever reads it looking at the pods of a node nothing has
+# touched.
+#
+# Asked more than once, for what the run itself may have just done: the step
+# before this one on the node before can have restarted keepalived or the load
+# balancer, and the vip is unreachable for the moment it takes to settle. A
+# single question would stop the run there, where kubectl drain used to retry
+# its way through it. /readyz also fails on an apiserver that answers but is not
+# ready yet, which the message says rather than calling it out of reach
+require_k8s_apiserver_reachable() {
+  local knn=$1
+
+  local output
+  local elapsed=0
+  until output=$(kubectl get --raw /readyz --request-timeout=5s 2>&1); do
+    [[ $elapsed -ge $APISERVER_REACH_TIMEOUT ]] &&
+      die "[ERROR] Failed to get a ready answer from the apiserver within ${APISERVER_REACH_TIMEOUT}s, so the k8s node[\"$knn\"] was neither drained nor cordoned\n$output"
+
+    sleep 3s
+    elapsed=$(("$elapsed" + 3))
+  done
 
   return 0
 }

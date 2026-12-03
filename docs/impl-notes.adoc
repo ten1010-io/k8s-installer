@@ -2281,6 +2281,16 @@ uncordon 도 같은 이유로 실패합니다. 컨트롤 플레인이 한 대뿐
   스스로 내놓는 `show stat` 의 서버 목록과 `status` 를 한 번 읽어 둘 다 판단합니다. `UP 1/3`
   처럼 체크가 실패하기 시작했지만 아직 트래픽을 받는 서버도 `UP` 으로 셉니다.
 
+`drain-node.sh` 는 drain 앞에서 `kubectl get --raw /readyz` 로 apiserver 에 닿는지 먼저 묻습니다.
+`kubectl drain` 은 api 탐색을 1분 가까이 되풀이한 뒤 시간 초과와 같은 종료 코드로 실패하고, 그
+뒤의 메시지는 원인을 PodDisruptionBudget 이나 주인 없는 파드로 돌려 손대지도 않은 노드의 파드를
+보게 만들었습니다. 지금은 30초 동안(한 번에 5초 제한, 3초 간격) 되물은 뒤 apiserver 에서 준비된
+답을 받지 못해 drain 도 cordon 도 하지 않았다고 말합니다. 한 번만 묻지 않는 것은 바로 앞 노드에서
+keepalived 나 로드밸런서를 재시작한 직후 VIP 가 자리 잡는 잠깐 사이에 run 이 멈추지 않게 하려는
+것입니다. `kubectl drain` 은 탐색을 되풀이하며 그 사이를 넘겼습니다. `/readyz` 는 닿았지만 아직
+준비되지 않은 apiserver 에서도 실패하므로 메시지는 "닿지 못했다" 대신 "준비된 답을 받지 못했다"
+로 적습니다.
+
 ==== 2026-12-03 검수
 
 EC2 ap-northeast-2, Ubuntu 22.04.5 t3.xlarge 두 대, 1.36.4, flannel, `ki_cp_ha_mode: false`. ki cp 노드는
@@ -2321,6 +2331,14 @@ node1 하나이고, 컨트롤 플레인을 node1 하나로 세웠다가 `add-nod
 | 같은 상태, `update-cluster.yml` (containerd 변수)
 | rc 2, 35초
 | 그보다 앞의 `check-k8s-cluster-healthy.sh` 에서 멈춤(node2 NotReady)
+
+| `drain-node.sh --cordon-only`, node1 을 손으로 `maint` 로 두었다가 10초 뒤 되돌림
+| rc 0, 12초
+| 되묻다가 VIP 가 돌아온 뒤 cordon
+
+| 같은 것, `maint` 를 끝까지 둠
+| rc 1, 31초
+| `Failed to get a ready answer from the apiserver within 30s`, 노드는 cordon 되지 않음
 
 | node2 를 되살린 뒤 `update-cluster.yml` (`profiling`)
 | rc 0, 315초
@@ -2386,6 +2404,12 @@ node1 하나이고, 컨트롤 플레인을 node1 하나로 세웠다가 `add-nod
 | HA, node2 를 되살린 뒤 같은 것
 | rc 0, 255초
 | 두 노드 manifest 에서 `--profiling=false` 가 빠짐
+
+| HA, VIP 를 든 node1 의 로드밸런서를 멈춘 직후 node2 에서 `drain-node.sh --cordon-only`
+| rc 0, 19초
+| VIP 가 node2 로 옮겨 가는 동안 되묻다가 cordon. README 의 51초에는 묻는 노드의 ARP 캐시 15초가
+  들어 있는데, 여기서는 묻는 노드가 VIP 를 가져간 노드여서 그 몫이 없었습니다. 다른 노드에서 물으면
+  30초를 넘길 수 있습니다
 |===
 
 == 모니터링
