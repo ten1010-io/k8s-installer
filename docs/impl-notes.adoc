@@ -4223,12 +4223,16 @@ Pre-Depends 합니다. dpkg 는 Pre-Depends 대상이 configure 된 뒤에야 un
 systemd 와 udev 를 거부하고 나머지를 configure 하지 않은 채 끝났습니다 (GA 기준 첫 오프라인 설치).
 `deb_dpkg_install_ordered` 는 목록 안의 다른 deb 가 Pre-Depends 하는데 노드가 그 조건을 아직
 채우지 못하고, 자기는 그런 것이 없는 deb 만 먼저 한 번 넘기고 나머지를 한 번에 넘깁니다. 노드가 이미
-채우는 Pre-Depends 는 세지 않습니다. `systemd-sysv` 는 22.04·24.04·26.04 모두 버전 없이 `systemd`
+채우는 Pre-Depends 는 세지 않습니다. 채운다는 판단은 dpkg 를 따릅니다. 설치된 패키지는 그 버전으로,
+unpack 만 되고 configure 되지 않은 패키지(중간에 끊긴 실행이 남기는 상태)는 마지막으로 configure 된
+버전으로 봅니다. 설치된 것만 셌다면 끊긴 22.04 노드를 다시 돌릴 때마다 systemd 가 혼자 넘어가 같은
+곳에서 실패했을 것입니다. `systemd-sysv` 는 22.04·24.04·26.04 모두 버전 없이 `systemd`
 에 Pre-Depends 하는데, 이것까지 세면 22.04·24.04 에서 systemd 가 혼자 먼저 넘어가 `libsystemd0
 (=)` 를 못 찾고 configure 되지 않습니다. 26.04 에서 처음 단계별로 재귀하게 썼을 때 실제로 그렇게
-깨졌습니다. 그래서 22.04·24.04 는 전과 같이 한 번에 넘어가고, 26.04 도 libsystemd-shared 가 이미
-같은 버전인 노드(26.04.1 이미지 등)는 한 번입니다. Pre-Depends 가 두 단계 이상 이어진 디렉토리는
-지금 없습니다.
+깨졌습니다. 그래서 22.04·24.04 는 전과 같이 한 번에 넘어갑니다. 나뉘는 것은 한 번의 `dpkg -i` 가
+이미 거부했을 경우뿐입니다. 26.04 GA 노드는 두 번에 나뉘어 들어갔고, 26.04.1 노드는 systemd 를
+이미 번들과 같은 버전으로 들고 있어 그 디렉토리에서 깔 것이 없었습니다. Pre-Depends 가 두 단계 이상
+이어진 디렉토리는 지금 없습니다.
 
 *awk 는 gawk 입니다.* 26.04 의 `awk` 는 gawk 이고, 열 수 없는 파일을 만나면 거기서 fatal 로
 끝납니다. 22.04·24.04 는 chrony 를 지우므로 이 경로를 탄 적이 없었습니다. `check-node-state.sh` 의

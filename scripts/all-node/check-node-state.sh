@@ -675,11 +675,23 @@ node_is_being_set_up() {
 
 # Whether the time daemon of this node is running, asked of the daemon that is
 # there for the same reason the offset is
+#
+# chrony runs as unit chronyd on rhel and as unit chrony on ubuntu 26.04, where
+# chronyd is only an alias, and the link that makes it one is there while the
+# unit is enabled: a 26.04 node whose chrony is running but not enabled answers
+# inactive for chronyd, so both names are asked
 time_daemon_is_active() {
-  local unit="systemd-timesyncd"
-  [[ $(has_command chronyc) = "true" ]] && unit="chronyd"
+  local units=("systemd-timesyncd")
+  [[ $(has_command chronyc) = "true" ]] && units=("chronyd" "chrony")
 
-  if systemctl is-active --quiet "$unit" 2>/dev/null; then echo "true"; else echo "false"; fi
+  local unit
+  for unit in "${units[@]}"; do
+    if systemctl is-active --quiet "$unit" 2>/dev/null; then
+      echo "true"
+      return 0
+    fi
+  done
+  echo "false"
 
   return 0
 }

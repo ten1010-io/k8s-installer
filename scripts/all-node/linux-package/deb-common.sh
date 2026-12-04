@@ -470,8 +470,13 @@ deb_dpkg_install_ordered() {
 }
 
 # Whether the node already meets one group of a Pre-Depends field, such as
-# "a (>= 1) | b": one of its alternatives is installed, at a version the
-# relation allows if it names one
+# "a (>= 1) | b", the way dpkg decides it: one of its alternatives is there at
+# a version the relation allows, if it names one. Installed, and waiting on a
+# trigger, is the version held. Unpacked or half configured, which is what a
+# run cut off halfway leaves, is the version last configured: dpkg takes a
+# pre-dependency on it from that, which is also how one run has always taken
+# systemd-sysv after the systemd it unpacks. Every architecture a multiarch
+# node holds the name at is asked, one line each
 deb_pre_depends_met() {
   local group=$1
 
@@ -480,30 +485,42 @@ deb_pre_depends_met() {
   local name
   local relation
   local op
+  local wanted
+  local status
   local version
-  local held
+  local config_version
   IFS='|' read -ra alternatives <<< "$group"
   for alternative in "${alternatives[@]}"; do
     read -r name relation <<< "$alternative"
     name=${name%%:*}
     [[ -n $name ]] || continue
 
-    held=$(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}' "$name" 2>/dev/null) || continue
-    [[ ${held:1:1} = "i" ]] || continue
-    [[ -n $relation ]] || return 0
+    op=""
+    wanted=""
+    if [[ -n $relation ]]; then
+      relation=${relation#(}
+      relation=${relation%)}
+      read -r op wanted <<< "$relation"
+      case $op in
+        "<<") op="lt" ;;
+        "<=") op="le" ;;
+        "=") op="eq" ;;
+        ">=") op="ge" ;;
+        ">>") op="gt" ;;
+        *) continue ;;
+      esac
+    fi
 
-    relation=${relation#(}
-    relation=${relation%)}
-    read -r op version <<< "$relation"
-    case $op in
-      "<<") op="lt" ;;
-      "<=") op="le" ;;
-      "=") op="eq" ;;
-      ">=") op="ge" ;;
-      ">>") op="gt" ;;
-      *) continue ;;
-    esac
-    dpkg --compare-versions "${held#*$'\t'}" "$op" "$version" && return 0
+    while IFS=$'\t' read -r status version config_version; do
+      case ${status:1:1} in
+        i | t | W) ;;
+        U | F) version=$config_version ;;
+        *) continue ;;
+      esac
+      [[ -n $version ]] || continue
+      [[ -z $op ]] && return 0
+      dpkg --compare-versions "$version" "$op" "$wanted" && return 0
+    done < <(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}\t${Config-Version}\n' "$name" 2>/dev/null || true)
   done
 
   return 1
