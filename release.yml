@@ -86,6 +86,7 @@ architectures:
   rhel10: ["x86_64"]
   ubuntu22.04: ["x86_64", "aarch64"]
   ubuntu24.04: ["x86_64", "aarch64"]
+  ubuntu26.04: ["x86_64"]
 
 # The kubernetes minors this release can deploy, and the patch each one is pinned
 # to. k8s_minor_version of vars.yml names one of these keys and k8s_version of
@@ -169,8 +170,9 @@ packages:
 
 # The python packages of bundle/python-packages, which setup-venv.sh installs
 # into the venv the control node runs ansible from, declared per python because
-# the operating system of the node decides the python and the two pythons do
-# not run one ansible: ansible 12 wants 3.11 or later and ubuntu 22.04 has 3.10.
+# the operating system of the node decides the python and the pythons do not
+# run one ansible: ansible 12 wants 3.11 or later and ubuntu 22.04 has 3.10, and
+# ubuntu 26.04 has only 3.14, which ansible-core runs on from 2.20.
 #
 # Named here are the ones setup-venv.sh asks pip for, plus ansible-core, since
 # the ansible distribution only pins its core to a minor and the core is what
@@ -179,9 +181,9 @@ packages:
 # the way the os closures are, and is not declared. Which directory each name
 # goes in is what setup-venv.sh says, and the tool reads it from there.
 #
-# tools/ci-requirements-ansible.txt carries the two ansible-core versions again,
-# for the playbook parse check, and check-release-docs.sh refuses the two files
-# disagreeing
+# tools/ci-requirements-ansible.txt carries the ansible-core of each python
+# again, for the playbook parse check, and check-release-docs.sh refuses the two
+# files disagreeing
 python_packages:
   python3.10:
     ansible: "10.7.0"
@@ -194,6 +196,14 @@ python_packages:
   python3.12:
     ansible: "12.1.0"
     ansible-core: "2.19.15"
+    jmespath: "1.0.1"
+    jinja2-cli: "0.8.2"
+    PyYAML: "6.0.3"
+    pydantic: "2.12.0"
+    netifaces: "0.11.0"
+  python3.14:
+    ansible: "13.8.0"
+    ansible-core: "2.20.12"
     jmespath: "1.0.1"
     jinja2-cli: "0.8.2"
     PyYAML: "6.0.3"

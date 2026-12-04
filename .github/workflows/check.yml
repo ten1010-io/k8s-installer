@@ -128,15 +128,15 @@ jobs:
   python:
     runs-on: ubuntu-latest
     strategy:
-      # Both versions are asked even when one has already failed, since what is
+      # Every version is asked even when one has already failed, since what is
       # being looked for is exactly whether they differ
       fail-fast: false
       matrix:
-        # What the nodes run: ubuntu 22.04 carries python 3.10 and ubuntu 24.04
-        # and rhel 8, 9 and 10 carry 3.12, so a script that only works on one of them is a
-        # cluster that only installs on some of the operating systems this
-        # release supports
-        python-version: ["3.10", "3.12"]
+        # What the nodes run: ubuntu 22.04 carries python 3.10, ubuntu 24.04
+        # and rhel 8, 9 and 10 carry 3.12 and ubuntu 26.04 carries 3.14, so a
+        # script that only works on one of them is a cluster that only installs
+        # on some of the operating systems this release supports
+        python-version: ["3.10", "3.12", "3.14"]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
@@ -185,16 +185,16 @@ jobs:
   ansible:
     runs-on: ubuntu-latest
     strategy:
-      # Both versions are asked even when one has already failed, since what is
+      # Every version is asked even when one has already failed, since what is
       # being looked for is exactly whether they differ
       fail-fast: false
       matrix:
-        # What the nodes run: ubuntu 22.04 carries python 3.10 and ubuntu 24.04
-        # and rhel 8, 9 and 10 carry 3.12, and the ansible of a node is the one built for
-        # its python. A playbook only the newer core accepts installs on some of
-        # the operating systems this release supports and stops halfway on the
-        # rest
-        python-version: ["3.10", "3.12"]
+        # What the nodes run: ubuntu 22.04 carries python 3.10, ubuntu 24.04
+        # and rhel 8, 9 and 10 carry 3.12 and ubuntu 26.04 carries 3.14, and
+        # the ansible of a node is the one built for its python. A playbook only
+        # a newer core accepts installs on some of the operating systems this
+        # release supports and stops halfway on the rest
+        python-version: ["3.10", "3.12", "3.14"]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
