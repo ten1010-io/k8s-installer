@@ -1,0 +1,20 @@
+{% for server in ntp_servers -%}
+server {{ server }} iburst
+{% endfor %}
+# Only the servers above. The configuration the package ships also reads
+# sources from /etc/chrony/sources.d, the pools of ntp.ubuntu.com over nts, and
+# from dhcp, which an air-gapped node can not reach and an online ki cp node
+# must not prefer to the upstream of the site
+driftfile /var/lib/chrony/chrony.drift
+
+makestep 1.0 -1
+
+rtcsync
+
+keyfile /etc/chrony/chrony.keys
+
+# Not leapsectz right/UTC: tzdata of 26.04 carries no right/ zones, and the
+# list it ships is what the configuration of the package reads instead
+leapseclist /usr/share/zoneinfo/leap-seconds.list
+
+logdir /var/log/chrony

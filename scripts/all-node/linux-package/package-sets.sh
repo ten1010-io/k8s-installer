@@ -25,6 +25,30 @@ UBUNTU_REMOVED_PACKAGES=(ntp chrony)
 # The directories of an ubuntu, in the order the dependencies between them want
 UBUNTU_DEB_DIRS=(nfs-common systemd dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
 
+# 26.04 keeps its time the other way round. Its images run chrony, and
+# ubuntu-minimal depends on "chrony | time-daemon", so setup-ntp-client.sh runs
+# the time of 26.04 on that chrony and the bundle carries it in a directory of
+# its own, after systemd. What goes is every other time-daemon the node holds
+# (ubuntu2604_time_daemons_to_replace): systemd-timesyncd on a node upgraded
+# from 24.04 or given it by hand, ntpsec, openntpd. 26.04 has no ntp package
+UBUNTU2604_DEB_DIRS=(nfs-common systemd chrony dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
+
+# The directories of the ubuntu named, one per line, in the order they are
+# installed
+ubuntu_deb_dirs() {
+  local os_dir=$1
+
+  if [[ $os_dir = "ubuntu26.04" ]]; then
+    printf '%s
+' "${UBUNTU2604_DEB_DIRS[@]}"
+  else
+    printf '%s
+' "${UBUNTU_DEB_DIRS[@]}"
+  fi
+
+  return 0
+}
+
 # The directories of a rhel install, one per line, in the order they are
 # installed.
 #
@@ -83,6 +107,9 @@ venv_package_dirs() {
       ;;
     ubuntu24.04)
       deb_is_installed python3.12-venv || printf '%s\n' python3.12 python3.12-venv
+      ;;
+    ubuntu26.04)
+      deb_is_installed python3.14-venv || printf '%s\n' python3.14 python3.14-venv
       ;;
   esac
 

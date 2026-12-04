@@ -161,8 +161,8 @@ binaries:
 |===
 
 제어 노드가 ansible 을 돌리는 venv 의 파이썬 패키지도 릴리스가 고릅니다. 노드의 OS 가 파이썬을
-정하고(ubuntu 22.04 는 3.10, 나머지는 3.12), 두 파이썬이 같은 ansible 을 돌리지 않으므로 파이썬마다
-적습니다. 이것들이 끌고 오는 것(cryptography, jinja2 같은 것)은 OS 의존성 묶음처럼 선언하지 않습니다.
+정하고(ubuntu 22.04 는 3.10, ubuntu 26.04 는 3.14, 나머지는 3.12), 세 파이썬이 같은 ansible 을 돌리지 않으므로
+파이썬마다 적습니다. 이것들이 끌고 오는 것(cryptography, jinja2 같은 것)은 OS 의존성 묶음처럼 선언하지 않습니다.
 
 // check-release-docs: python_packages python3.10
 .파이썬 패키지 (`bundle/python-packages/python3.10/<arch>`, ubuntu 22.04)
@@ -187,6 +187,21 @@ binaries:
 
 |ansible |12.1.0
 |ansible-core |2.19.15
+|jmespath |1.0.1
+|jinja2-cli |0.8.2
+|PyYAML |6.0.3
+|pydantic |2.12.0
+|netifaces |0.11.0
+|===
+
+// check-release-docs: python_packages python3.14
+.파이썬 패키지 (`bundle/python-packages/python3.14/<arch>`, ubuntu 26.04)
+[cols="2,1"]
+|===
+|이름 |버전
+
+|ansible |13.8.0
+|ansible-core |2.20.12
 |jmespath |1.0.1
 |jinja2-cli |0.8.2
 |PyYAML |6.0.3
@@ -2628,10 +2643,20 @@ tzdata 가 없어 시간대 이름을 받아도 찾을 것이 없고, ntp 는 ch
 * Ubuntu (x86_64, aarch64)
 ** 22.04.0 ~ 22.04.5 지원
 ** 24.04.0 ~ 24.04.5 지원
+** 26.04.0 ~ 26.04.1 지원 (x86_64 만)
 * Redhat (x86_64)
 ** 8.0 ~ 8.10 지원
 ** 9.0 ~ 9.9 지원
 ** 10.0 ~ 10.3 지원
+
+Ubuntu 26.04 는 x86_64 만 담고, 24.04 와 세 군데가 다릅니다. 시간은 이미지에 깔려 오는 chrony 로 맞춥니다.
+26.04 의 `ubuntu-minimal` 이 `chrony | time-daemon` 에 의존해서, 22.04·24.04 처럼 chrony 를 지우면 저장소 없는
+노드에서는 실패하거나 그 메타패키지까지 빠지기 때문입니다. 그래서 거꾸로 systemd-timesyncd 같은 다른
+time-daemon 을 번들의 chrony 와 한 번의 apt 트랜잭션으로 바꾸고, 설정은 `/etc/chrony/chrony.conf`, 유닛은
+`chrony` 입니다. 파이썬은 3.14 하나뿐이라 ansible 13.8.0(ansible-core 2.20.12)을 따로 담습니다. initramfs 는
+dracut 이 만들므로 `gpu_passthrough` 의 vfio 모듈을 dracut 설정에도 적습니다. 검증은 systemd 를 띄운 네트워크
+없는 Docker 컨테이너에서 GA·26.04.1 루트와 timesyncd 로 바꿔 둔 노드에 패키지 설치·venv·시간 데몬 설정·재실행·
+제거를 돌린 데까지이고, 실제 노드에서 클러스터를 세우는 것과 aarch64 는 아직 보지 않았습니다.
 
 aarch64 는 Ubuntu 만 담습니다. Grace 같은 arm64 서버가 먼저 필요로 하는 것이 그쪽이고, RHEL 의 aarch64 는
 도구가 같으므로 필요해지면 `architectures` 의 그 OS 줄에 더하고 그 아키텍처의 기계에서 closure 를 뽑으면 됩니다.

@@ -362,13 +362,151 @@ deb_install_planned() {
     return 0
   fi
 
-  dpkg -i "${dpkg_opts[@]}" "${to_install[@]}"
+  deb_dpkg_install_ordered "${dpkg_opts[@]}" -- "${to_install[@]}"
 
   for path in "${to_install[@]}"; do
     deb_plan_action["$(deb_plan_key "$path")"]="installed"
   done
 
   return 0
+}
+
+# Hands dpkg a list of debs in two runs when one deb of the list pre-depends on
+# another that the node does not already hold at a version that will do: the
+# debs pre-depended on first, then the rest.
+#
+# dpkg unpacks a deb only once what it pre-depends on is configured, and it
+# configures nothing of a run before every deb of the run is unpacked. The
+# systemd 259 of ubuntu 26.04 pre-depends on libsystemd-shared at exactly its
+# own version: handed its directory in one run, dpkg refused systemd and udev
+# and left the rest of the directory unconfigured.
+#
+# A pre-dependency the node already meets is left to dpkg, which has always
+# taken it in one run: systemd-sysv pre-depends on systemd with no version on
+# every ubuntu, and splitting on that would hand systemd over on its own.
+#
+# The first run holds only what is pre-depended on and needs nothing of the
+# list itself before unpack, so that it is never handed a deb without what
+# that deb needs at unpack. Everything else goes in the second run together,
+# since a deb that is pre-depended on can still depend on the rest at exactly
+# their version: systemd depends on libsystemd0 (= 259.9), and handed over on
+# its own it stayed unconfigured. A chain deeper than one step would need a
+# third run, and no directory has one
+#
+#   deb_dpkg_install_ordered [dpkg options] -- <deb files>
+deb_dpkg_install_ordered() {
+  local dpkg_opts=()
+  while [[ $# -gt 0 && $1 != "--" ]]; do
+    dpkg_opts+=("$1")
+    shift
+  done
+  shift
+
+  local -A in_list=()
+  local names=()
+  local pre_fields=()
+  local path
+  local name
+  for path in "$@"; do
+    name=$(dpkg-deb -f "$path" Package)
+    in_list["$name"]=1
+    names+=("$name")
+    pre_fields+=("$(dpkg-deb -f "$path" Pre-Depends)")
+  done
+
+  # The names of the list each deb needs configured before it is unpacked: those
+  # its Pre-Depends names in a group the node does not meet. "libc6 (>= 2.38),
+  # libsystemd-shared (= 259.9)" on a node with an older libsystemd-shared is
+  # "libsystemd-shared", libc6 not being in the list
+  local -A pre_depended=()
+  local pre_names=()
+  local groups=()
+  local group
+  local alternatives=()
+  local alternative
+  local in_group
+  local needs
+  local i
+  for i in "${!names[@]}"; do
+    needs=""
+    IFS=',' read -ra groups <<< "${pre_fields[$i]}"
+    for group in "${groups[@]}"; do
+      IFS='|' read -ra alternatives <<< "$group"
+      in_group=()
+      for alternative in "${alternatives[@]}"; do
+        read -r name _ <<< "$alternative"
+        name=${name%%:*}
+        [[ -n $name && -n ${in_list["$name"]+x} ]] && in_group+=("$name")
+      done
+      [[ ${#in_group[@]} = 0 ]] && continue
+      deb_pre_depends_met "$group" && continue
+      for name in "${in_group[@]}"; do
+        needs+=" $name"
+        pre_depended["$name"]=1
+      done
+    done
+    pre_names+=("$needs")
+  done
+
+  local first=()
+  local rest=()
+  for i in "${!names[@]}"; do
+    if [[ -n ${pre_depended["${names[$i]}"]+x} && -z ${pre_names[$i]} ]]; then
+      first+=("${@:$((i + 1)):1}")
+    else
+      rest+=("${@:$((i + 1)):1}")
+    fi
+  done
+
+  if [[ ${#first[@]} -gt 0 && ${#rest[@]} -gt 0 ]]; then
+    dpkg -i "${dpkg_opts[@]}" "${first[@]}"
+    dpkg -i "${dpkg_opts[@]}" "${rest[@]}"
+    return 0
+  fi
+
+  dpkg -i "${dpkg_opts[@]}" "$@"
+
+  return 0
+}
+
+# Whether the node already meets one group of a Pre-Depends field, such as
+# "a (>= 1) | b": one of its alternatives is installed, at a version the
+# relation allows if it names one
+deb_pre_depends_met() {
+  local group=$1
+
+  local alternatives=()
+  local alternative
+  local name
+  local relation
+  local op
+  local version
+  local held
+  IFS='|' read -ra alternatives <<< "$group"
+  for alternative in "${alternatives[@]}"; do
+    read -r name relation <<< "$alternative"
+    name=${name%%:*}
+    [[ -n $name ]] || continue
+
+    held=$(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}' "$name" 2>/dev/null) || continue
+    [[ ${held:1:1} = "i" ]] || continue
+    [[ -n $relation ]] || return 0
+
+    relation=${relation#(}
+    relation=${relation%)}
+    read -r op version <<< "$relation"
+    case $op in
+      "<<") op="lt" ;;
+      "<=") op="le" ;;
+      "=") op="eq" ;;
+      ">=") op="ge" ;;
+      ">>") op="gt" ;;
+      *) continue ;;
+    esac
+    dpkg --compare-versions "${held#*$'\t'}" "$op" "$version" && return 0
+  done
+
+  return 1
 }
 
 # Plans and installs one set of debs that is the whole of an install.
