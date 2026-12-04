@@ -107,7 +107,7 @@ main() {
 
   etc_svc_root_path="$ki_etc_services_path"/$SVC_NAME
 
-  [[ $(service_exists $SVC_NAME) = "true" ]] && docker compose --project-directory "$etc_svc_root_path" down
+  stop_service
   rm -rf "$etc_svc_root_path"
 
   return 0
@@ -129,6 +129,24 @@ remove_carrier_units() {
   fi
   rm -f "$CARRIER_PATH_PATH" "$CARRIER_TIMER_PATH" "$CARRIER_SERVICE_PATH"
   "$ki_opt_scripts_path"/systemctl.sh reload
+
+  return 0
+}
+
+# Takes the project down by its name when its compose file is gone. A node whose
+# services directory was removed while the containers stayed - the reset of
+# another installer, a directory deleted by hand - still lists the project, and
+# "down" pointed at that directory fails with "no configuration file provided",
+# which stops the reset that is there to clean exactly this up
+stop_service() {
+  [[ $(service_exists $SVC_NAME) = "true" ]] || return 0
+
+  if [[ -f $etc_svc_root_path/compose.yml ]]; then
+    docker compose --project-directory "$etc_svc_root_path" down
+  else
+    msg "[WARN] No compose file in \"$etc_svc_root_path\". Taking project[\"$SVC_NAME\"] down by its name"
+    docker compose --project-name $SVC_NAME down
+  fi
 
   return 0
 }
