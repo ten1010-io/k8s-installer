@@ -11,18 +11,39 @@
 
     - name: Execute reset-k8s-registry.sh
       shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/k8s-registry/reset-k8s-registry.sh {{ vars_path_arg }}"
+      register: reset_k8s_registry_result
 
     - name: Execute reset-user-registry.sh
       shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/user-registry/reset-user-registry.sh {{ vars_path_arg }}"
+      register: reset_user_registry_result
 
     - name: Execute reset-k8s-cp-lb.sh
       shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/k8s-cp-lb/reset-k8s-cp-lb.sh {{ vars_path_arg }}"
+      register: reset_k8s_cp_lb_result
 
     - name: Execute reset-ntp-server.sh
       shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/ntp-server/reset-ntp-server.sh {{ vars_path_arg }}"
+      register: reset_ntp_server_result
 
     - name: Execute reset-dns-server.sh
       shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/dns-server/reset-dns-server.sh {{ vars_path_arg }}"
+      register: reset_dns_server_result
 
     - name: Execute reset-keepalived.sh
       shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/keepalived/reset-keepalived.sh {{ vars_path_arg }}"
+      register: reset_keepalived_result
+
+    # The scripts say on stderr when they took a service down by its name because
+    # its compose file was gone, and a run without -v shows none of it. The node
+    # was left by something other than this installer, which is worth knowing
+    # before the next setup, so the lines are said again here
+    - name: Say which services were taken down without their compose file
+      debug:
+        msg: "{{ reset_warnings }}"
+      vars:
+        reset_warnings: >-
+          {{ [reset_k8s_registry_result, reset_user_registry_result, reset_k8s_cp_lb_result,
+              reset_ntp_server_result, reset_dns_server_result, reset_keepalived_result]
+             | map(attribute='stderr_lines', default=[]) | flatten
+             | select('match', '\[WARN\]') | list }}
+      when: reset_warnings | length > 0
