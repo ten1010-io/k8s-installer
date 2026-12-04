@@ -83,7 +83,9 @@ cat "${@: -1}.fields"
 # What the node holds, one installed package per line of STUB_STATUS: source,
 # package, version and what it depends on, tab separated. Answers the two
 # questions deb_plan asks: every package by its source with its dependencies,
-# and the version of one package
+# and the version of one package. A package is installed unless STUB_STATES
+# says otherwise, one per line as package|status|config version, the state a
+# run cut off halfway leaves; the config version is said only when asked for
 DPKG_QUERY_STUB = """#!/usr/bin/env bash
 fmt="" name=""
 for arg in "$@"; do
@@ -102,7 +104,17 @@ fi
 name=${name%%:*}
 while IFS=$'\\t' read -r source package version depends; do
   if [[ $package = "$name" ]]; then
-    printf 'ii \\t%s\\n' "$version"
+    state="ii " config=""
+    if [[ -f $STUB_STATES ]]; then
+      while IFS='|' read -r p s c; do
+        [[ $p = "$name" ]] && state=$s config=$c
+      done < "$STUB_STATES"
+    fi
+    if [[ $fmt = *Config-Version* ]]; then
+      printf '%s\\t%s\\t%s\\n' "$state" "$version" "$config"
+    else
+      printf '%s\\t%s\\n' "$state" "$version"
+    fi
     exit 0
   fi
 done < "$STUB_STATUS"
@@ -121,6 +133,7 @@ class Host:
         self.log = tmp_path / "calls.log"
         self.status = tmp_path / "status"
         self.status.write_text("")
+        self.states = tmp_path / "states"
         self.facts = tmp_path / "facts.yml"
         for name, body in (("rpm", RPM_STUB), ("dpkg", DPKG_STUB),
                            ("dpkg-deb", DPKG_DEB_STUB), ("dpkg-query", DPKG_QUERY_STUB)):
@@ -148,9 +161,12 @@ class Host:
         if pre_depends:
             (self.bundle / f"{path}.pre-depends").write_text(f"{pre_depends}\n")
 
-    def installed(self, package, version, source=None, depends=""):
+    def installed(self, package, version, source=None, depends="", state=None, config_version=""):
         with self.status.open("a") as f:
             f.write(f"{source or package}\t{package}\t{version}\t{depends}\n")
+        if state:
+            with self.states.open("a") as f:
+                f.write(f"{package}|{state}|{config_version}\n")
 
     def run(self, library, script):
         env = dict(os.environ)
@@ -158,6 +174,7 @@ class Host:
         env.update({
             "STUB_LOG": self.log.as_posix(),
             "STUB_STATUS": self.status.as_posix(),
+            "STUB_STATES": self.states.as_posix(),
             "FACTS": self.facts.as_posix(),
             "PYTHON": Path(sys.executable).as_posix(),
             "LIB": LIB.as_posix(),
@@ -515,6 +532,41 @@ def test_a_pre_dependency_the_node_already_meets_keeps_one_run(host):
     """
     for package in ("libsystemd-shared", "libsystemd0", "systemd-sysv", "systemd"):
         host.installed(package, "255.4-1ubuntu8.10", source="systemd")
+    host.deb("systemd/libsystemd-shared.deb", "libsystemd-shared", "255.4-1ubuntu8.19", source="systemd")
+    host.deb("systemd/libsystemd0.deb", "libsystemd0", "255.4-1ubuntu8.19", source="systemd")
+    host.deb("systemd/systemd-sysv.deb", "systemd-sysv", "255.4-1ubuntu8.19", source="systemd",
+             pre_depends="systemd")
+    host.deb("systemd/systemd.deb", "systemd", "255.4-1ubuntu8.19",
+             pre_depends="libblkid1 (>= 2.30.2), libc6 (>= 2.39)")
+
+    result = host.run("deb-common.sh", """
+        deb_install_files systemd --force-confnew -- systemd/libsystemd-shared.deb systemd/libsystemd0.deb \\
+          systemd/systemd-sysv.deb systemd/systemd.deb
+        echo "installed=$deb_installed_count"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert host.calls() == [
+        "-i --force-confnew systemd/libsystemd-shared.deb systemd/libsystemd0.deb "
+        "systemd/systemd-sysv.deb systemd/systemd.deb",
+    ]
+    assert "installed=4" in result.stdout
+
+
+def test_a_run_cut_off_after_unpacking_systemd_still_takes_one_run(host):
+    """A run stopped halfway leaves systemd unpacked at the new version and not configured.
+
+    dpkg takes the pre-dependency of systemd-sysv on systemd from the version last
+    configured, the one the node ran before, as it does within one run. Asking for an
+    installed systemd instead would hand systemd over on its own on every run after,
+    and fail each time on the libsystemd0 it depends on at exactly its version.
+    """
+    host.installed("libsystemd-shared", "255.4-1ubuntu8.10", source="systemd")
+    host.installed("libsystemd0", "255.4-1ubuntu8.19", source="systemd",
+                   state="iU ", config_version="255.4-1ubuntu8.10")
+    host.installed("systemd-sysv", "255.4-1ubuntu8.10", source="systemd")
+    host.installed("systemd", "255.4-1ubuntu8.19", source="systemd",
+                   state="iU ", config_version="255.4-1ubuntu8.10")
     host.deb("systemd/libsystemd-shared.deb", "libsystemd-shared", "255.4-1ubuntu8.19", source="systemd")
     host.deb("systemd/libsystemd0.deb", "libsystemd0", "255.4-1ubuntu8.19", source="systemd")
     host.deb("systemd/systemd-sysv.deb", "systemd-sysv", "255.4-1ubuntu8.19", source="systemd",

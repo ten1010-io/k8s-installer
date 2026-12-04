@@ -313,8 +313,16 @@ ubuntu2604_replace_time_daemons() {
     [[ ${deb_plan_action["$(deb_plan_key "$path")"]-} = "install" ]] && to_install+=("$(realpath "$path")")
   done
 
+  # Taking them off with nothing put in their place would take ubuntu-minimal
+  # with them, and the node would end the install with no time daemon
+  [[ ${#to_install[@]} = 0 ]] &&
+    die "[ERROR] The bundle has no chrony to put in place of time-daemon[\"${removed[*]}\"]. Check linux-packages/ubuntu26.04/$arch/chrony of the bundle"
+
+  # No recommends, as the bundle was resolved without them: chrony recommends
+  # networkd-dispatcher, which apt would otherwise try to fetch from a package
+  # list left on the node and fail on offline
   msg "[INFO] Replacing time-daemon[\"${removed[*]}\"] with the chrony of the bundle"
-  apt-get install -y --purge --allow-change-held-packages "${to_install[@]}" "${removed[@]/%/-}"
+  apt-get install -y --no-install-recommends --purge --allow-change-held-packages "${to_install[@]}" "${removed[@]/%/-}"
 
   return 0
 }
