@@ -79,6 +79,7 @@ source "$SCRIPT_DIR_PATH/deb-common.sh"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -107,6 +108,14 @@ UBUNTU_REMOVED_PACKAGES=(ntp chrony)
 
 # The directories of an ubuntu, in the order the dependencies between them want
 UBUNTU_DEB_DIRS=(nfs-common systemd dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
+
+# 26.04 keeps its time the other way round. Its images run chrony, and
+# ubuntu-minimal depends on "chrony | time-daemon", so setup-ntp-client.sh runs
+# the time of 26.04 on that chrony and the bundle carries it in a directory of
+# its own, after systemd. What goes is every other time-daemon the node holds
+# (ubuntu2604_time_daemons_to_replace): systemd-timesyncd on a node upgraded
+# from 24.04 or given it by hand, ntpsec, openntpd. 26.04 has no ntp package
+UBUNTU2604_DEB_DIRS=(nfs-common systemd chrony dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
 
 # The units of the iscsi initiator and of multipath, as patterns systemctl
 # matches unit files by, rather than as a list of names.
@@ -160,6 +169,11 @@ main() {
 
   if [[ $os_distribution = "ubuntu" && $os_major_version = "24.04" && $os_minor_version -le "$UBUNTU2404_SUPPORTED_MINOR_VERSION" ]]; then
     ubuntu2404_install
+    exit 0
+  fi
+
+  if [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    ubuntu2604_install
     exit 0
   fi
 
@@ -241,6 +255,93 @@ ubuntu2404_install() {
 
   restore_storage_units
   settle_units
+
+  return 0
+}
+
+ubuntu2604_install() {
+  require_packages_installable
+  remember_storage_units
+  set_k8s_packages_path ubuntu26.04
+  require_declared_packages ubuntu26.04 deb
+  setup_deb_plan_args ubuntu26.04
+  ubuntu_require_installable ubuntu26.04
+
+  begin_apt
+
+  ubuntu2604_replace_time_daemons
+
+  ubuntu_install_debs ubuntu26.04
+
+  end_apt
+
+  "$ki_opt_scripts_path/systemctl.sh" reload
+
+  restore_storage_units
+  settle_units
+
+  return 0
+}
+
+# Swaps every other time-daemon of a 26.04 node for the chrony of the bundle, in
+# one apt transaction.
+#
+# Taken off on its own, the way 24.04 takes chrony off, any of them takes
+# ubuntu-minimal along: apt satisfies "chrony | time-daemon" by fetching a
+# chrony from its package lists, which an air gapped node fails at, and where
+# the node has no lists it removes ubuntu-minimal instead. dpkg can not do it
+# either: handed a chrony, it refuses the conflict on the virtual time-daemon
+# rather than taking the other one off. apt handed the chrony of the bundle and
+# the removals at once satisfies the dependency from the deb, and refuses the
+# whole transaction before changing anything when it can not.
+#
+# The chrony directory is planned on its own here, so that a dependency of it
+# the node holds newer is left alone, and ubuntu_install_debs plans every
+# directory again after this
+ubuntu2604_replace_time_daemons() {
+  local removed=()
+  mapfile -t removed < <(ubuntu2604_time_daemons_to_replace)
+  [[ ${#removed[@]} = 0 ]] && return 0
+
+  local files=()
+  mapfile -t files < <(deb_files_of "$ki_opt_bundle_path/linux-packages/ubuntu26.04/$arch/chrony")
+  deb_plan_install "${files[@]}"
+
+  local to_install=()
+  local path
+  for path in "${files[@]}"; do
+    [[ ${deb_plan_action["$(deb_plan_key "$path")"]-} = "install" ]] && to_install+=("$(realpath "$path")")
+  done
+
+  # Taking them off with nothing put in their place would take ubuntu-minimal
+  # with them, and the node would end the install with no time daemon
+  [[ ${#to_install[@]} = 0 ]] &&
+    die "[ERROR] The bundle has no chrony to put in place of time-daemon[\"${removed[*]}\"]. Check linux-packages/ubuntu26.04/$arch/chrony of the bundle"
+
+  # No recommends, as the bundle was resolved without them: chrony recommends
+  # networkd-dispatcher, which apt would otherwise try to fetch from a package
+  # list left on the node and fail on offline
+  msg "[INFO] Replacing time-daemon[\"${removed[*]}\"] with the chrony of the bundle"
+  apt-get install -y --no-install-recommends --purge --allow-change-held-packages "${to_install[@]}" "${removed[@]/%/-}"
+
+  return 0
+}
+
+# Every package of the node that provides time-daemon other than chrony, one per
+# line. Read from what is installed rather than named, since anything that
+# provides it conflicts with chrony the same way
+ubuntu2604_time_daemons_to_replace() {
+  # "time-daemon" among "foo, time-daemon (= 1)", with commas put around the
+  # field. In a variable, since bash reads a parenthesis written in place as
+  # its own
+  local provides_re=',[[:space:]]*time-daemon[[:space:]]*[,(]'
+  local status
+  local name
+  local provides
+  while IFS=$'\t' read -r status name provides; do
+    [[ $status = ii* && $name != "chrony" ]] || continue
+    [[ ,$provides, =~ $provides_re ]] && echo "$name"
+  done < <(dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Provides}\n' 2>/dev/null || true)
 
   return 0
 }
@@ -501,8 +602,10 @@ ubuntu_install_debs() {
   mapfile -t files < <(ubuntu_deb_files "$os_dir")
   deb_plan_install "${files[@]}"
 
+  local dirs=()
+  mapfile -t dirs < <(ubuntu_deb_dirs "$os_dir")
   local dir
-  for dir in "${UBUNTU_DEB_DIRS[@]}"; do
+  for dir in "${dirs[@]}"; do
     if [[ $dir = "systemd" ]]; then
       ubuntu_install_deb_dir "$base/$dir" --force-confnew
     else
@@ -510,6 +613,20 @@ ubuntu_install_debs() {
     fi
   done
   ubuntu_install_deb_dir "$k8s_packages_path"
+
+  return 0
+}
+
+# The directories of the ubuntu named, one per line, in the order they are
+# installed
+ubuntu_deb_dirs() {
+  local os_dir=$1
+
+  if [[ $os_dir = "ubuntu26.04" ]]; then
+    printf '%s\n' "${UBUNTU2604_DEB_DIRS[@]}"
+  else
+    printf '%s\n' "${UBUNTU_DEB_DIRS[@]}"
+  fi
 
   return 0
 }
@@ -536,8 +653,10 @@ ubuntu_deb_files() {
   local os_dir=$1
 
   local base="$ki_opt_bundle_path/linux-packages/$os_dir/$arch"
+  local dirs=()
+  mapfile -t dirs < <(ubuntu_deb_dirs "$os_dir")
   local dir
-  for dir in "${UBUNTU_DEB_DIRS[@]}"; do
+  for dir in "${dirs[@]}"; do
     deb_files_of "$base/$dir"
   done
   deb_files_of "$k8s_packages_path"
@@ -561,11 +680,17 @@ ubuntu_deb_files() {
 # one build behind such a node at most, and going down to it is what every
 # install did before there was a plan. What it would break on the node is
 # found by the apt simulation of ubuntu_require_installable before anything is
-# removed
+# removed.
+#
+# Not on 26.04, which keeps its time on chrony and holds no timesyncd for the
+# systemd directory to carry: chrony pins nothing of systemd, so there the
+# systemd directory is a dependency like any other, and a node that holds
+# systemd newer keeps it
 setup_deb_plan_args() {
   local os_dir=$1
 
-  deb_principal_dirs=("$k8s_packages_path" "$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")
+  deb_principal_dirs=("$k8s_packages_path")
+  [[ $os_dir != "ubuntu26.04" ]] && deb_principal_dirs+=("$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")
   deb_principals=()
 
   local name
@@ -581,10 +706,13 @@ setup_deb_plan_args() {
 ubuntu_require_installable() {
   local os_dir=$1
 
+  local removed=("${UBUNTU_REMOVED_PACKAGES[@]}")
+  [[ $os_dir = "ubuntu26.04" ]] && mapfile -t removed < <(ubuntu2604_time_daemons_to_replace)
+
   local files=()
   mapfile -t files < <(ubuntu_deb_files "$os_dir")
 
-  deb_require_installable "${UBUNTU_REMOVED_PACKAGES[@]}" -- "${files[@]}"
+  deb_require_installable "${removed[@]}" -- "${files[@]}"
 
   return 0
 }
