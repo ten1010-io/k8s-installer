@@ -240,6 +240,9 @@ ubuntu2604_setup() {
     local base="$KI_OPT_BUNDLE_PATH/linux-packages/ubuntu26.04/$ARCH"
     export DEBIAN_FRONTEND=noninteractive
     ubuntu_plan_dirs "$base/python3.14" "$base/python3.14-venv"
+    local files=()
+    mapfile -t files < <(deb_files_of "$base/python3.14"; deb_files_of "$base/python3.14-venv")
+    deb_require_installable -- "${files[@]}"
     ubuntu_install_dir "$base/python3.14"
     ubuntu_install_dir "$base/python3.14-venv"
     export DEBIAN_FRONTEND=""
@@ -330,9 +333,12 @@ rhel9_setup() {
 # has no venv package of its own would have nothing to make the environment
 # with, and no repository to get one from. So the interpreter follows the
 # bundle, downgrade and all, which is the python of the newest point release
-# the bundle was built against. dpkg refuses it only where the node pins that
-# python from outside the directories (a libpython3.X-dev, say), and then it
-# refuses before anything of the node has moved.
+# the bundle was built against. Where the node pins that python from outside
+# the directories (a libpython3.X-dev wants libpython3.X-stdlib at exactly its
+# version, say) dpkg does not refuse it: it moves the python and leaves the
+# package that pinned it broken, which apt-get check then reports. ubuntu 26.04
+# has apt simulate the two directories first (deb_require_installable), which
+# refuses such a node before anything of it has moved; 22.04 and 24.04 do not.
 #
 # Planned as one all the same: what the node already holds at the bundled
 # version is not handed over, and python3-minimal is named by two directories

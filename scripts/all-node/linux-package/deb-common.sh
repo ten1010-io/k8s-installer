@@ -393,6 +393,11 @@ deb_install_planned() {
 # its own it stayed unconfigured. A chain deeper than one step would need a
 # third run, and no directory has one
 #
+# The first run is configured before the rest is unpacked, so a deb of it that
+# depends on another deb of the list the node does not already meet would stay
+# unconfigured, and every later run would stop at it again. That is refused
+# before either run: none of the debs is handed over
+#
 #   deb_dpkg_install_ordered [dpkg options] -- <deb files>
 deb_dpkg_install_ordered() {
   local dpkg_opts=()
@@ -459,6 +464,22 @@ deb_dpkg_install_ordered() {
   done
 
   if [[ ${#first[@]} -gt 0 && ${#rest[@]} -gt 0 ]]; then
+    local depends=()
+    for path in "${first[@]}"; do
+      IFS=',' read -ra depends <<< "$(dpkg-deb -f "$path" Depends)"
+      for group in "${depends[@]}"; do
+        IFS='|' read -ra alternatives <<< "$group"
+        in_group=()
+        for alternative in "${alternatives[@]}"; do
+          read -r name _ <<< "$alternative"
+          name=${name%%:*}
+          [[ -n $name && -n ${in_list["$name"]+x} ]] && in_group+=("$name")
+        done
+        [[ ${#in_group[@]} = 0 ]] || deb_pre_depends_met "$group" configured ||
+          die "[ERROR] $(basename "$path") has to go in ahead of the rest of its directory, which pre-depends on it, but it depends on ${in_group[*]} of the same directory at a version this node does not hold (${group# }). dpkg would leave it unconfigured on every run, so none of these debs was installed"
+      done
+    done
+
     dpkg -i "${dpkg_opts[@]}" "${first[@]}"
     dpkg -i "${dpkg_opts[@]}" "${rest[@]}"
     return 0
@@ -473,12 +494,17 @@ deb_dpkg_install_ordered() {
 # "a (>= 1) | b", the way dpkg decides it: one of its alternatives is there at
 # a version the relation allows, if it names one. Installed, and waiting on a
 # trigger, is the version held. Unpacked or half configured, which is what a
-# run cut off halfway leaves, is the version last configured: dpkg takes a
-# pre-dependency on it from that, which is also how one run has always taken
-# systemd-sysv after the systemd it unpacks. Every architecture a multiarch
-# node holds the name at is asked, one line each
+# run cut off halfway leaves, meets it when both the version unpacked and the
+# version last configured do: dpkg takes a pre-dependency on such a package
+# from those two, which is also how one run has always taken systemd-sysv after
+# the systemd it unpacks. Every architecture a multiarch node holds the name at
+# is asked, one line each.
+#
+# Given "configured", it asks for a plain dependency at configure instead,
+# which a package that is only unpacked does not meet
 deb_pre_depends_met() {
   local group=$1
+  local configured_only=${2:-}
 
   local alternatives=()
   local alternative
@@ -514,7 +540,11 @@ deb_pre_depends_met() {
     while IFS=$'\t' read -r status version config_version; do
       case ${status:1:1} in
         i | t | W) ;;
-        U | F) version=$config_version ;;
+        U | F)
+          [[ -z $configured_only && -n $config_version ]] || continue
+          [[ -z $op ]] || dpkg --compare-versions "$version" "$op" "$wanted" || continue
+          version=$config_version
+          ;;
         *) continue ;;
       esac
       [[ -n $version ]] || continue

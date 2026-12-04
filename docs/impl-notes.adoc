@@ -4222,8 +4222,9 @@ systemd 와 udev 를 거부하고 나머지를 configure 하지 않은 채 끝�
 `deb_dpkg_install_ordered` 는 목록 안의 다른 deb 가 Pre-Depends 하는데 노드가 그 조건을 아직
 채우지 못하고, 자기는 그런 것이 없는 deb 만 먼저 한 번 넘기고 나머지를 한 번에 넘깁니다. 노드가 이미
 채우는 Pre-Depends 는 세지 않습니다. 채운다는 판단은 dpkg 를 따릅니다. 설치된 패키지는 그 버전으로,
-unpack 만 되고 configure 되지 않은 패키지(중간에 끊긴 실행이 남기는 상태)는 마지막으로 configure 된
-버전으로 봅니다. 설치된 것만 셌다면 끊긴 22.04 노드를 다시 돌릴 때마다 systemd 가 혼자 넘어가 같은
+unpack 만 되고 configure 되지 않은 패키지(중간에 끊긴 실행이 남기는 상태)는 unpack 된 버전과
+마지막으로 configure 된 버전이 둘 다 조건에 맞아야 채운 것으로 봅니다 (dpkg 1.21·1.23 에 더미 deb 를
+넣어 대조). 설치된 것만 셌다면 끊긴 22.04 노드를 다시 돌릴 때마다 systemd 가 혼자 넘어가 같은
 곳에서 실패했을 것입니다. `systemd-sysv` 는 22.04·24.04·26.04 모두 버전 없이 `systemd`
 에 Pre-Depends 하는데, 이것까지 세면 22.04·24.04 에서 systemd 가 혼자 먼저 넘어가 `libsystemd0
 (=)` 를 못 찾고 configure 되지 않습니다. 26.04 에서 처음 단계별로 재귀하게 썼을 때 실제로 그렇게
@@ -4231,6 +4232,20 @@ unpack 만 되고 configure 되지 않은 패키지(중간에 끊긴 실행이 �
 이미 거부했을 경우뿐입니다. 26.04 GA 노드는 두 번에 나뉘어 들어갔고, 26.04.1 노드는 systemd 를
 이미 번들과 같은 버전으로 들고 있어 그 디렉토리에서 깔 것이 없었습니다. Pre-Depends 가 두 단계 이상
 이어진 디렉토리는 지금 없습니다.
+
+첫 실행은 나머지가 unpack 되기 전에 configure 됩니다. 그래서 첫 실행의 deb 가 같은 목록의 다른 deb 에
+노드가 채우지 못하는 버전으로 Depends 하면 그 deb 는 configure 되지 않고, 다시 돌려도 매번 같은 곳에서
+멈춥니다. 지금 번들에서는 닿지 않지만(26.04 `libsystemd-shared` 의 Depends 는 libc6·libcrypt1·libssl3t64
+뿐이고 GA 가 모두 채움), systemd 업데이트로 번들을 다시 만들면 생길 수 있어 두 실행 전에 이것을 보고
+아무것도 넘기지 않고 멈춥니다. 그런 deb 를 첫 실행에 함께 넣는 길도 있지만, 실제 deb 로 시험한 적 없는
+나뉜 모양이 늘어나고 Breaks 같은 관계가 새로 걸릴 수 있어 멈추는 쪽을 골랐습니다.
+
+*setup-venv 는 python 디렉토리를 깔기 전에 apt 로 시뮬레이션합니다.* venv 용 python 디렉토리는
+principal 이라 노드가 더 새 python 을 들고 있어도 번들 판으로 내립니다. 노드에 `libpython3.14-dev`
+처럼 python 을 `(=)` 로 묶는 패키지가 있으면 dpkg 는 거부하지 않고 python 만 옮겨 그 패키지를 깨진
+채로 둡니다 (dpkg 1.23 에서 더미 deb 로 rc=0, `apt-get check` 만 실패). 26.04 의 `ubuntu2604_setup` 은
+깔기 전에 `deb_require_installable` 로 시뮬레이션해서 그런 노드를 아무것도 바꾸기 전에 멈춥니다.
+22.04·24.04 는 동작을 바꾸지 않으려고 그대로 두었습니다.
 
 *awk 는 gawk 입니다.* 26.04 의 `awk` 는 gawk 이고, 열 수 없는 파일을 만나면 거기서 fatal 로
 끝납니다. 22.04·24.04 는 chrony 를 지우므로 이 경로를 탄 적이 없었습니다. `check-node-state.sh` 의
