@@ -43,6 +43,16 @@ and rpm checks both, since what a binary links against is written into its
 requirements. What rpm can not see is a change of behaviour, which is a risk the
 node already runs with for everything else it holds.
 
+What a kept source leaves out can be what another package of the bundle needs.
+The z-stream gmp of the rhel 8.6, 8.8 and 8.9 images is newer than the gmp of
+the bundle, so the gmp source is kept and gmp-devel, which the node does not
+hold, is left out - and nettle-devel of the devel directory requires it, which
+rpm refused on every such node. So a package that needs something only a left
+out package provides, and that the node does not provide, is left out too, and
+so on down the chain (gnutls-devel needs nettle-devel). Only packages nobody
+chose and the node does not hold are left out that way. One the release declares goes in, and rpm --test
+says what it is missing.
+
 Given every rpm of an install at once, whichever directory each sits in. The
 packages of one source rpm are kept together only when they are planned
 together, and the library a node holds newer sits in an early directory while
@@ -51,7 +61,7 @@ the devel package built with it sits in the last one.
 Usage:
   plan-rpm-install.py [--principal NAME]... [--principal-dir DIR]...
                       [--assume-absent NAME]... RPM...
-  plan-rpm-install.py --facts FILE [RPM...]
+  plan-rpm-install.py --facts FILE [--node-provides NAME]... [RPM...]
 
 Prints one line per rpm, tab separated: "install" or "skip", the path, and why.
 A path given twice is planned once, and the second one is a skip that names
@@ -127,15 +137,58 @@ def kept_sources(packages):
     return kept
 
 
-def decide(packages):
+def stranded_requirers(packages, kept, node_provides):
+    """The packages that would go in needing something that only packages left
+    out provide and that the node does not provide, by file, with why. Worked
+    out until nothing more is left out, since a package left out this way can
+    be what the next one needs"""
+    def left_out_by_source(p):
+        return (not p["principal"] and p["installed"] is None and p["source"] in kept)
+
+    out = {}
+    for p in packages:
+        if left_out_by_source(p):
+            out[p["file"]] = None
+    while True:
+        lost = {}
+        for p in packages:
+            if p["file"] in out:
+                for provide in p.get("provides") or []:
+                    lost.setdefault(provide, p["name"])
+        for p in packages:
+            if p["file"] not in out:
+                for provide in p.get("provides") or []:
+                    lost.pop(provide, None)
+        more = {}
+        for p in packages:
+            # Only what the node does not hold: one it holds stays as it is
+            # either way, and leaving out its upgrade could strand the rest
+            # of its source
+            if p["file"] in out or p["principal"] or p["installed"] is not None:
+                continue
+            if p["source"] in kept:
+                continue
+            for require in p.get("requires") or []:
+                if require in lost and require not in node_provides:
+                    more[p["file"]] = f"needs {require}, which only {lost[require]} provides and that is left out"
+                    break
+        if not more:
+            return {f: why for f, why in out.items() if why}
+        out.update(more)
+
+
+def decide(packages, node_provides=frozenset()):
     """packages: dicts with file, name, evr, srpm, principal, installed (None,
     SAME, NEWER or OLDER) with installed_evr, node_family, the names the node
-    has installed from the same source package, and node_pins, the names each
-    of those requires at exactly one version. Returns (action, file, reason) in
-    the order given, one per distinct file."""
+    has installed from the same source package, node_pins, the names each of
+    those requires at exactly one version, and requires and provides, the
+    names the package requires and provides. node_provides is every name the
+    node provides. Returns (action, file, reason) in the order given, one per
+    distinct file."""
     for p in packages:
         p.setdefault("source", source_name(p["srpm"]) or p["name"])
     kept = kept_sources(packages)
+    stranded = stranded_requirers(packages, kept, node_provides)
 
     plan = []
     seen = {}
@@ -158,6 +211,8 @@ def decide(packages):
                          f"the node holds {p['name']} {p['installed_evr']}, newer than {p['evr']}"))
         elif p["source"] in kept:
             plan.append((SKIP, p["file"], f"source {p['source']} is kept: {kept[p['source']]}"))
+        elif p["file"] in stranded:
+            plan.append((SKIP, p["file"], stranded[p["file"]]))
         else:
             reason = "not installed" if p["installed"] is None else f"upgrades {p['installed_evr']}"
             plan.append((INSTALL, p["file"], reason))
@@ -214,8 +269,11 @@ def packages_from_rpm(args):
     # and what each of those pins at an exact version
     installed_by_source = {}
     installed_pins = {}
+    node_provides = set()
     for h in ts.dbMatch():
         installed_name = text(h[rpm.RPMTAG_NAME])
+        if installed_name not in absent:
+            node_provides.update(text(n) for n in h[rpm.RPMTAG_PROVIDENAME] or [])
         source = source_name(text(h[rpm.RPMTAG_SOURCERPM]))
         if source and installed_name not in absent:
             installed_by_source.setdefault(source, set()).add(installed_name)
@@ -266,8 +324,10 @@ def packages_from_rpm(args):
             "installed_evr": evr_string(installed_evr) if installed_evr else None,
             "node_family": family,
             "node_pins": {n: sorted(installed_pins.get(n, ())) for n in family},
+            "requires": sorted({text(n) for n in header[rpm.RPMTAG_REQUIRENAME] or []}),
+            "provides": sorted({text(n) for n in header[rpm.RPMTAG_PROVIDENAME] or []}),
         })
-    return packages
+    return packages, node_provides
 
 
 def packages_from_facts(path, rpms):
@@ -282,6 +342,8 @@ def packages_from_facts(path, rpms):
         p.setdefault("arch", "x86_64")
         p.setdefault("node_family", [])
         p.setdefault("node_pins", {})
+        p.setdefault("requires", [])
+        p.setdefault("provides", [p["name"]])
     if not rpms:
         return facts
 
@@ -303,15 +365,19 @@ def main():
     parser.add_argument("--principal-dir", action="append", default=[])
     parser.add_argument("--assume-absent", action="append", default=[])
     parser.add_argument("--facts")
+    # With --facts, a name the node provides, as rpm would have said
+    parser.add_argument("--node-provides", action="append", default=[])
     parser.add_argument("rpms", nargs="*")
     args = parser.parse_args()
 
+    node_provides = set()
     if args.facts:
         packages = packages_from_facts(args.facts, args.rpms)
+        node_provides = set(args.node_provides)
     else:
-        packages = packages_from_rpm(args)
+        packages, node_provides = packages_from_rpm(args)
 
-    for action, path, reason in decide(packages):
+    for action, path, reason in decide(packages, node_provides):
         print(f"{action}\t{path}\t{reason}")
     return 0
 

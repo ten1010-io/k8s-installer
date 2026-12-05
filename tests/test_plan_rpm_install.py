@@ -18,13 +18,15 @@ REPO = Path(__file__).resolve().parents[1]
 PLANNER = REPO / "scripts" / "all-node" / "linux-package" / "plan-rpm-install.py"
 
 
-def plan(tmp_path, packages, paths=()):
+def plan(tmp_path, packages, paths=(), node_provides=()):
     """The action per path. paths, when given, are the rpms as the install
-    names them, each picking the entry of its own file name."""
+    names them, each picking the entry of its own file name. node_provides are
+    the names the node provides"""
     facts = tmp_path / "facts.yml"
     facts.write_text(yaml.safe_dump(packages))
+    provides_args = [arg for name in node_provides for arg in ("--node-provides", name)]
     result = subprocess.run(
-        [sys.executable, str(PLANNER), "--facts", str(facts), *paths],
+        [sys.executable, str(PLANNER), "--facts", str(facts), *provides_args, *paths],
         capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     lines = [line.split("\t") for line in result.stdout.splitlines()]
@@ -195,3 +197,54 @@ def test_a_source_is_kept_across_the_directories_it_is_planned_over(tmp_path):
     ], paths=["nfs-utils/libselinux.rpm", "devel/libselinux-devel.rpm"])
 
     assert actions == {"nfs-utils/libselinux.rpm": "skip", "devel/libselinux-devel.rpm": "skip"}
+
+
+def devel_chain(gmp_on_node, principal=False):
+    """The rhel 8 devel directory over a node whose gmp is the z-stream build of
+    its image, newer than the bundle's"""
+    nettle_devel = pkg("nettle-devel", "nettle.src.rpm", principal=principal)
+    nettle_devel["requires"] = ["gmp-devel(x86-64)", "nettle(x86-64)"]
+    gnutls_devel = pkg("gnutls-devel", "gnutls.src.rpm")
+    gnutls_devel["requires"] = ["nettle-devel(x86-64)"]
+    gmp_devel = pkg("gmp-devel", "gmp.src.rpm")
+    gmp_devel["provides"] = ["gmp-devel", "gmp-devel(x86-64)"]
+    nettle_devel["provides"] = ["nettle-devel", "nettle-devel(x86-64)"]
+    pcre2_devel = pkg("pcre2-devel", "pcre2.src.rpm")
+    pcre2_devel["requires"] = ["pcre2(x86-64)"]
+    return [pkg("gmp", "gmp.src.rpm", installed="newer" if gmp_on_node else "older"),
+            gmp_devel, nettle_devel, gnutls_devel, pcre2_devel]
+
+
+def test_what_needs_a_package_a_kept_source_leaves_out_is_left_out_with_it(tmp_path):
+    # rpm refused nettle-devel on the 8.6, 8.8 and 8.9 images for the gmp-devel
+    # the kept gmp source left out, and gnutls-devel needs nettle-devel in turn
+    actions = plan(tmp_path, devel_chain(gmp_on_node=True))
+
+    assert actions == {
+        "gmp.rpm": "skip",
+        "gmp-devel.rpm": "skip",
+        "nettle-devel.rpm": "skip",
+        "gnutls-devel.rpm": "skip",
+        "pcre2-devel.rpm": "install",
+    }
+
+
+def test_nothing_is_left_out_for_a_package_the_node_provides_itself(tmp_path):
+    actions = plan(tmp_path, devel_chain(gmp_on_node=True), node_provides=["gmp-devel(x86-64)"])
+
+    assert actions["nettle-devel.rpm"] == "install"
+    assert actions["gnutls-devel.rpm"] == "install"
+
+
+def test_nothing_is_left_out_where_the_source_goes_in(tmp_path):
+    actions = plan(tmp_path, devel_chain(gmp_on_node=False))
+
+    assert set(actions.values()) == {"install"}
+
+
+def test_a_declared_package_is_not_left_out_for_what_it_needs(tmp_path):
+    # rpm --test says what it is missing instead
+    actions = plan(tmp_path, devel_chain(gmp_on_node=True, principal=True))
+
+    assert actions["nettle-devel.rpm"] == "install"
+    assert actions["gnutls-devel.rpm"] == "install"
