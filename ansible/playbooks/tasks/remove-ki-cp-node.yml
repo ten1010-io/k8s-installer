@@ -43,6 +43,7 @@
 
     - name: Execute reset-keepalived.sh
       shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/keepalived/reset-keepalived.sh {{ vars_path_arg }}"
+      register: reset_keepalived_result
       when: inventory_hostname in target_nodes
 
 # The rest of the services of every ki cp node, which a node leaving changes the
@@ -75,15 +76,34 @@
       block:
         - name: Execute reset-dns-server.sh
           shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/dns-server/reset-dns-server.sh {{ vars_path_arg }}"
+          register: reset_dns_server_result
 
         - name: Execute reset-ntp-server.sh
           shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/ntp-server/reset-ntp-server.sh {{ vars_path_arg }}"
+          register: reset_ntp_server_result
 
         - name: Execute reset-k8s-cp-lb.sh
           shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/k8s-cp-lb/reset-k8s-cp-lb.sh {{ vars_path_arg }}"
+          register: reset_k8s_cp_lb_result
 
         - name: Execute reset-k8s-registry.sh
           shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/k8s-registry/reset-k8s-registry.sh {{ vars_path_arg }}"
+          register: reset_k8s_registry_result
 
         - name: Execute reset-user-registry.sh
           shell: "sudo {{ ki_opt_scripts_path }}/ki-cp-node/user-registry/reset-user-registry.sh {{ vars_path_arg }}"
+          register: reset_user_registry_result
+
+        # The same as reset-ki-cp.yml says at its end: what the scripts took down
+        # without a compose file is on stderr, which a run without -v does not show.
+        # reset-keepalived.sh ran in the play before this one
+        - name: Say which services were taken down without their compose file
+          debug:
+            msg: "{{ reset_warnings }}"
+          vars:
+            reset_warnings: >-
+              {{ [reset_keepalived_result, reset_dns_server_result, reset_ntp_server_result,
+                  reset_k8s_cp_lb_result, reset_k8s_registry_result, reset_user_registry_result]
+                 | map(attribute='stderr_lines', default=[]) | flatten
+                 | select('match', '\[WARN\]') | list }}
+          when: reset_warnings | length > 0
