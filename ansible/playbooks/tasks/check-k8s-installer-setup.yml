@@ -2,6 +2,51 @@
   gather_facts: false
   any_errors_fatal: true
   tasks:
+    # The venv holds what the scripts of the installer call (jinja2 renders their
+    # files) and the python ansible itself runs its modules with on the node
+    # (ansible_python_interpreter). A run of setup-venv.sh stopped or failed
+    # between "python -m venv" and its last pip install leaves the directory
+    # without them, and the node then fails wherever they are first called:
+    # reset-ntp-client.sh exited 127 on bin/jinja2 and stopped reset-cluster.yml on
+    # every node. A node whose venv is gone or half made has it made again here,
+    # offline from the bundle it holds, before any module or script runs: an air
+    # gapped site has nothing to fix it with by hand. raw, since a broken venv has
+    # no python for a module to run with
+    - name: "Check venv[\"{{ ki_opt_venv_path }}\"] holds what the scripts call"
+      raw: "{{ ki_venv_complete_cmd }}"
+      register: venv_result
+      failed_when: false
+      changed_when: false
+
+    # The control node is the one this run is going out of, whether it is named
+    # as localhost or by its own entry: ansible-playbook and the plugins it loads
+    # as it goes live in that very venv, and taking it away under the run would
+    # take the run down with it (reset-k8s-installer.yml leaves it alone for the
+    # same reason). setup-venv.sh run there by hand makes an incomplete one again
+    # by itself
+    - name: "Check venv[\"{{ ki_opt_venv_path }}\"] of the control node is complete"
+      fail:
+        msg: >-
+          The venv of the control node lacks what the scripts call, and this run is
+          going out of it. Run
+          "sudo {{ ki_opt_scripts_path }}/setup-venv.sh --root-path {{ ki_opt_root_path }}"
+          on the control node, then run the playbook again
+      when:
+        - venv_result.rc != 0
+        - inventory_hostname in ['localhost', ki_control_node_ih]
+
+    - name: "Make venv[\"{{ ki_opt_venv_path }}\"] again from the bundle of the node"
+      raw: >-
+        if ! sudo test -x {{ ki_opt_scripts_path }}/setup-venv.sh || ! sudo test -d {{ ki_opt_bundle_path }}/python-packages; then
+        echo "The venv is broken and the node holds no scripts or bundle to make it again with: run setup-k8s-installer.yml" >&2; exit 1; fi;
+        sudo {{ ki_opt_scripts_path }}/setup-venv.sh --root-path {{ ki_opt_root_path }} --force --no-color
+      when: venv_result.rc != 0
+
+    - name: "Check venv[\"{{ ki_opt_venv_path }}\"] made again holds what the scripts call"
+      raw: "{{ ki_venv_complete_cmd }}"
+      changed_when: false
+      when: venv_result.rc != 0
+
     - name: "Check directory[\"{{ ki_opt_root_path }}\"] exists"
       shell: "sudo ls {{ ki_opt_root_path }}"
 
@@ -13,6 +58,10 @@
 
     - name: "Check directory[\"{{ ki_opt_venv_path }}\"] exists"
       shell: "sudo ls {{ ki_opt_venv_path }}"
+
+    - name: "Remove temporary variable[\"venv_result\"]"
+      set_fact:
+        venv_result: null
 
     # Absent on a node whose deployment did not finish, so the missing file is
     # itself the answer rather than a missing check

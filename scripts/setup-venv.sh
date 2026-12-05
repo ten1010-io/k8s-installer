@@ -147,6 +147,38 @@ require_python_packages_bundled() {
   die "[ERROR] The bundle carries no python packages of $python for $ARCH: directory[\"python-packages/$python/$ARCH\"] is not in it. architectures of release.yml says what the bundle is built for"
 }
 
+# Whether the venv there is one to keep: it holds every program the scripts of
+# this installer call from it and the modules they import. A run stopped or failed
+# between "python -m venv" and the last pip install leaves the directory without
+# them, and used to be kept as it was on every later run, because only its being
+# there was looked at: the node then failed wherever the scripts first called
+# what was missing (reset-ntp-client.sh with no bin/jinja2, rc 127). Such a venv is
+# taken away here and made again from the bundle. ki_venv_complete_cmd of
+# constant-vars.yml looks for the same programs and modules: change both together
+keep_existing_venv() {
+  [[ ! -e $KI_OPT_VENV_PATH ]] && return 1
+
+  local missing=""
+  local program
+  [[ -e $KI_OPT_VENV_PATH/bin/activate ]] || missing+=" bin/activate"
+  for program in python3 jinja2 ansible-playbook; do
+    [[ -x $KI_OPT_VENV_PATH/bin/$program ]] || missing+=" bin/$program"
+  done
+  local module
+  if [[ -z $missing ]]; then
+    for module in netifaces yaml jmespath pydantic; do
+      "$KI_OPT_VENV_PATH"/bin/python3 -c "import $module" > /dev/null 2>&1 || missing+=" python module $module"
+    done
+  fi
+  [[ -z $missing ]] && return 0
+
+  msg "[WARN] Existing venv is incomplete, it lacks${missing}: K8s installer will recreate virtual environment[\"venv\"]"
+  # Called as the condition of an if, where set -e does not stop the script
+  rm -rf "$KI_OPT_VENV_PATH" || die "[ERROR] Failed to remove the incomplete venv[\"$KI_OPT_VENV_PATH\"]"
+
+  return 1
+}
+
 remove_venv_if_forced() {
   [[ $force = "false" ]] && return 0
   [[ ! -e $KI_OPT_VENV_PATH ]] && return 0
@@ -175,7 +207,7 @@ ubuntu2204_setup() {
     export DEBIAN_FRONTEND=""
   fi
 
-  if [[ -e $KI_OPT_VENV_PATH ]]; then
+  if keep_existing_venv; then
     msg "[INFO] K8s installer will use existing venv"
   else
     msg "[INFO] K8s installer will create virtual environment[\"venv\"]"
@@ -207,7 +239,7 @@ ubuntu2404_setup() {
     export DEBIAN_FRONTEND=""
   fi
 
-  if [[ -e $KI_OPT_VENV_PATH ]]; then
+  if keep_existing_venv; then
     msg "[INFO] K8s installer will use existing venv"
   else
     msg "[INFO] K8s installer will create virtual environment[\"venv\"]"
@@ -234,7 +266,7 @@ rhel8_setup() {
     rhel_install_dir "$KI_OPT_BUNDLE_PATH/linux-packages/rhel8/$ARCH/python3.12"
   fi
 
-  if [[ -e $KI_OPT_VENV_PATH ]]; then
+  if keep_existing_venv; then
     msg "[INFO] K8s installer will use existing venv"
   else
     msg "[INFO] K8s installer will create virtual environment[\"venv\"]"
@@ -353,7 +385,7 @@ rhel10_setup() {
 }
 
 rhel_create_venv() {
-  if [[ -e $KI_OPT_VENV_PATH ]]; then
+  if keep_existing_venv; then
     msg "[INFO] K8s installer will use existing venv"
   else
     msg "[INFO] K8s installer will create virtual environment[\"venv\"]"
