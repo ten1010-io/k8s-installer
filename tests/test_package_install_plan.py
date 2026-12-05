@@ -457,3 +457,222 @@ def test_dpkg_options_go_before_the_debs(host):
     assert result.returncode == 0, result.stderr
     assert host.calls() == ["-i --force-confnew systemd/systemd.deb"]
     assert "installed=1" in result.stdout
+
+
+# check-packages.sh asks the same library as the install, through the pieces
+# rpm_require_installable and deb_require_installable are made of, so that what
+# it says of a node is what the install would have said
+
+RPM_TEST_STUB = """#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+if [[ " $* " = *" --test "* ]]; then
+  cat "$STUB_STATUS"
+  [[ -s $STUB_STATUS ]] && exit 1
+fi
+exit 0
+"""
+
+
+def test_what_rpm_says_of_a_package_the_install_erases_is_not_a_problem(host):
+    (host.bin / "rpm").write_text(RPM_TEST_STUB)
+    host.status.write_text("error: Failed dependencies:\n"
+                           "\tchrony conflicts with chrony-4.5-1.el9.x86_64\n")
+
+    result = host.run("rpm-common.sh", """
+        rpm_test_problems chrony ntp -- chrony/chrony.rpm
+        echo "rc=$?"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=0"
+    assert host.calls() == ["-Uvh --test --force chrony/chrony.rpm"]
+
+
+def test_what_rpm_refuses_is_printed_and_fails(host):
+    (host.bin / "rpm").write_text(RPM_TEST_STUB)
+    host.status.write_text("error: Failed dependencies:\n"
+                           "\tchrony conflicts with chrony-4.5-1.el9.x86_64\n"
+                           "\tlibcrypto.so.3(OPENSSL_3.3.0)(64bit) is needed by python3.12-libs-3.12.16-2.el9_9.x86_64\n")
+
+    result = host.run("rpm-common.sh", """
+        if problems=$(rpm_test_problems chrony -- python3.12/python3.12-libs.rpm); then
+          echo "installable"
+        fi
+        printf '%s\n' "$problems"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert "installable" not in result.stdout
+    assert result.stdout.splitlines() == [
+        "\tlibcrypto.so.3(OPENSSL_3.3.0)(64bit) is needed by python3.12-libs-3.12.16-2.el9_9.x86_64"]
+
+
+def test_nothing_is_tried_when_nothing_goes_in(host):
+    (host.bin / "rpm").write_text(RPM_TEST_STUB)
+
+    result = host.run("rpm-common.sh", "rpm_test_problems chrony --")
+
+    assert result.returncode == 0, result.stderr
+    assert host.calls() == []
+
+
+APT_GET_STUB = """#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+cat "$STUB_STATUS.apt"
+"""
+
+
+def test_a_removal_apt_plans_beyond_what_the_install_removes_is_a_problem(host):
+    (host.bin / "apt-get").write_text(APT_GET_STUB)
+    (host.bin / "apt-get").chmod(0o755)
+    host.installed("chrony", "4.2-2ubuntu2")
+    Path(str(host.status) + ".apt").write_text(
+        "Inst libssl3 [3.0.2-0ubuntu1.18] (3.0.2-0ubuntu1.20 local)\n"
+        "Remv chrony [4.2-2ubuntu2]\n"
+        "Remv libssl-dev [3.0.2-0ubuntu1.18]\n")
+
+    result = host.run("deb-common.sh", """
+        if problems=$(deb_test_problems ntp chrony -- systemd/libssl3.deb); then
+          echo "installable"
+        fi
+        printf '%s\n' "$problems"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["Remv libssl-dev [3.0.2-0ubuntu1.18]"]
+    assert host.calls() == ["-s -q --allow-downgrades --allow-change-held-packages "
+                            "-o Debug::NoLocking=1 install systemd/libssl3.deb chrony-"]
+
+
+def test_the_removals_the_install_asks_for_are_not_a_problem(host):
+    (host.bin / "apt-get").write_text(APT_GET_STUB)
+    (host.bin / "apt-get").chmod(0o755)
+    host.installed("chrony", "4.2-2ubuntu2")
+    Path(str(host.status) + ".apt").write_text("Remv chrony [4.2-2ubuntu2]\n")
+
+    result = host.run("deb-common.sh", """
+        deb_test_problems ntp chrony -- systemd/libssl3.deb
+        echo "rc=$?"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=0"
+
+
+# What setup-venv.sh lays down, which check-packages.sh tries on the same
+# answer: rpm and dpkg-query say what the node holds
+RPM_HOLDS_STUB = """#!/usr/bin/env bash
+[[ $1 = -q && $2 = --quiet ]] || exit 2
+grep -qx -- "$3" "$STUB_STATUS"
+"""
+
+
+@pytest.mark.parametrize("os_dir, holds, dirs", [
+    ("rhel8", "", ["python3.12"]),
+    ("rhel8", "python3.12\n", []),
+    ("rhel9", "python3.12\n", ["python3.12"]),
+    ("rhel10", "", []),
+])
+def test_the_venv_directories_of_a_rhel(host, os_dir, holds, dirs):
+    (host.bin / "rpm").write_text(RPM_HOLDS_STUB)
+    host.status.write_text(holds)
+
+    result = host.run("package-sets.sh", f"venv_package_dirs {os_dir}")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == dirs
+
+
+@pytest.mark.parametrize("os_dir, venv, dirs", [
+    ("ubuntu22.04", None, ["python3.10", "python3", "python3-distutils", "python3.10-venv"]),
+    ("ubuntu22.04", "python3.10-venv", []),
+    ("ubuntu24.04", None, ["python3.12", "python3.12-venv"]),
+    ("ubuntu24.04", "python3.12-venv", []),
+])
+def test_the_venv_directories_of_an_ubuntu(host, os_dir, venv, dirs):
+    if venv:
+        host.installed(venv, "3.12.3-1ubuntu0.1")
+
+    result = host.run("package-sets.sh", f"venv_package_dirs {os_dir}")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == dirs
+
+
+def test_libibverbs_is_a_directory_only_where_the_node_does_not_hold_it(host):
+    (host.bin / "rpm").write_text(RPM_HOLDS_STUB)
+
+    without = host.run("package-sets.sh", "rhel_package_dirs")
+    host.status.write_text("libibverbs\n")
+    held = host.run("package-sets.sh", "rhel_package_dirs")
+
+    assert without.returncode == 0 and held.returncode == 0
+    assert "libibverbs" in without.stdout.split()
+    assert "libibverbs" not in held.stdout.split()
+    assert without.stdout.split()[-1] == "devel"
+
+
+# rpm refuses libselinux going in without the libselinux-devel of the bundle
+# beside it, the way it refuses a node that holds libselinux-devel at the
+# version of its libselinux
+RPM_PIN_STUB = """#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+if [[ " $* " = *" --test "* && " $* " = *" nfs-utils/libselinux.rpm "* && " $* " != *" devel/libselinux-devel.rpm "* ]]; then
+  echo "error: Failed dependencies:"
+  printf '\tlibselinux(x86-64) = 2.9-5.el8 is needed by (installed) libselinux-devel-2.9-5.el8.x86_64\n'
+  exit 1
+fi
+exit 0
+"""
+
+
+def test_a_directory_is_tried_onto_what_the_directories_before_it_left(host):
+    (host.bin / "rpm").write_text(RPM_PIN_STUB)
+
+    result = host.run("rpm-common.sh", """
+        if problems=$(rpm_test_in_turn chrony -- nfs-utils/libselinux.rpm nfs-utils/nfs-utils.rpm \
+                        chrony/chrony.rpm devel/libselinux-devel.rpm); then
+          echo "installable"
+        fi
+        printf '%s\n' "$problems"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert "installable" not in result.stdout
+    assert result.stdout.splitlines() == [
+        '  directory["nfs-utils"]:',
+        "\tlibselinux(x86-64) = 2.9-5.el8 is needed by (installed) libselinux-devel-2.9-5.el8.x86_64"]
+    assert host.calls() == [
+        "-Uvh --test --force nfs-utils/libselinux.rpm nfs-utils/nfs-utils.rpm",
+        "-Uvh --test --force nfs-utils/libselinux.rpm nfs-utils/nfs-utils.rpm chrony/chrony.rpm",
+        "-Uvh --test --force nfs-utils/libselinux.rpm nfs-utils/nfs-utils.rpm chrony/chrony.rpm "
+        "devel/libselinux-devel.rpm"]
+
+
+def test_a_node_every_directory_goes_onto_in_turn_is_not_refused(host):
+    (host.bin / "rpm").write_text(RPM_TEST_STUB)
+
+    result = host.run("rpm-common.sh", """
+        rpm_test_in_turn chrony -- nfs-utils/nfs-utils.rpm devel/libselinux-devel.rpm
+        echo "rc=$?"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=0"
+
+
+def test_what_apt_refuses_for_a_directory_is_not_said_again_for_the_ones_after_it(host):
+    (host.bin / "apt-get").write_text(APT_GET_STUB)
+    (host.bin / "apt-get").chmod(0o755)
+    Path(str(host.status) + ".apt").write_text("Remv libssl-dev [3.0.2-0ubuntu1.18]\n")
+
+    result = host.run("deb-common.sh", """
+        if problems=$(deb_test_in_turn ntp chrony -- systemd/libssl3.deb systemd/systemd.deb dbus/dbus.deb); then
+          echo "installable"
+        fi
+        printf '%s\n' "$problems"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ['  directory["systemd"]:', "Remv libssl-dev [3.0.2-0ubuntu1.18]"]
+    assert len(host.calls()) == 2

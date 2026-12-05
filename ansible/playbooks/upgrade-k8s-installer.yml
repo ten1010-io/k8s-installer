@@ -122,6 +122,20 @@
         - name: Delete temporary payload archive
           raw: "sudo rm -f {{ ki_tmp_payload_path }}"
 
+# Before setup-venv.sh lays the python of this release down, and with what the
+# install-packages.sh of upgrade-cluster.yml will lay down after it, so that a
+# node it would refuse is named before the installer of any node is replaced
+# further. See the file
+- import_playbook: tasks/check-packages.yml
+  vars:
+    package_check_venv: true
+
+- hosts: all:!localhost:!broken_node
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - when: inventory_hostname != ki_control_node_ih
+      block:
         - name: Execute setup-venv.sh --force
           raw: "sudo {{ ki_opt_scripts_path }}/setup-venv.sh --root-path {{ ki_opt_root_path }} --force"
 

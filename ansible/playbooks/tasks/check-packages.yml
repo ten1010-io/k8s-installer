@@ -1,0 +1,80 @@
+# Asks every node whether the packages this run is about to lay down can go onto
+# it, before any of them is changed, and refuses the run with what every node
+# said. See scripts/all-node/linux-package/check-packages.sh.
+#
+# setup-venv.sh, setup-kernel.sh and install-packages.sh each refuse a node
+# before they change it, but only when their turn comes, and the turn of
+# install-packages.sh comes after the venv, the kernel and the reboot of every
+# node. A node that held a package pinning a library of the bundle - a devel
+# package, a variant of the selinux policy - used to be refused there, with all
+# of that done for nothing, and the next node with the same problem was found
+# by the next run. Here no node stops the others from being asked: the answers
+# are gathered, and the run stops once, with all of them.
+#
+# Which steps are tried is the importer's to say, since it knows which of them
+# the run goes through:
+#
+#   - import_playbook: tasks/check-packages.yml
+#     vars:
+#       package_check_venv: true      # setup-venv.sh, on the nodes it runs on
+#       package_check_kernel: true    # setup-kernel.sh
+#
+# install-packages.sh is always tried. The packages of kubernetes are tried
+# when the minor of vars.yml is one the release carries: one that is not is
+# refused by validate-hostvars.yml, with more to say about it than this
+- hosts: all:!localhost:!broken_node
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    # setup.sh made the venv of the control node, and setup-k8s-installer.yml
+    # does not touch it
+    venv_arg: >-
+      {{ '--venv' if (package_check_venv | default(false) | bool) and inventory_hostname != ki_control_node_ih else '' }}
+    kernel_arg: "{{ '--kernel' if package_check_kernel | default(false) | bool else '' }}"
+    k8s_arg: >-
+      {{ '--k8s-minor-version ' ~ k8s_minor_version if (k8s_minor_version | default('') | string) in ki_release_k8s_versions else '' }}
+    principal_args: >-
+      {{ ki_release_packages | default({}) | list | map('regex_replace', '^', '--principal ') | join(' ') }}
+  tasks:
+    - when: ki_is_target_node | bool
+      block:
+        # raw, because a node setup-k8s-installer.yml has just given the
+        # payload to has no python yet
+        - name: Execute check-packages.sh
+          raw: >-
+            sudo {{ ki_opt_scripts_path }}/all-node/linux-package/check-packages.sh
+            --root-path {{ ki_opt_root_path }} --packages {{ venv_arg }} {{ kernel_arg }} {{ k8s_arg }} {{ principal_args }}
+          register: package_check_result
+          changed_when: false
+          failed_when: false
+
+- hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Refuse the run when the packages of the bundle can not go onto every node
+      fail:
+        msg: "{{ report.split('\n') }}"
+      vars:
+        report: |-
+          {% for node in groups['all'] if node != 'localhost' and hostvars[node].package_check_result is defined
+               and hostvars[node].package_check_result.rc is defined and hostvars[node].package_check_result.rc != 0 %}
+          Node["{{ node }}"]:
+          {% for line in hostvars[node].package_check_result.stdout_lines %}
+          {{ line | trim('\r') }}
+          {% endfor %}
+          {% endfor %}
+          Nothing of any node was changed. Clear what each node says and run this again
+      when: >-
+        groups['all'] | difference(['localhost'])
+        | map('extract', hostvars) | selectattr('package_check_result', 'defined')
+        | map(attribute='package_check_result') | selectattr('rc', 'defined')
+        | rejectattr('rc', 'equalto', 0) | list | length > 0
+
+- hosts: all:!localhost:!broken_node
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: "Remove temporary variable[\"package_check_result\"]"
+      set_fact:
+        package_check_result: null

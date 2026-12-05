@@ -178,14 +178,15 @@ rpm_install_files() {
 }
 
 # Plans every directory of an install at once, as the node will be once the
-# names given are erased, and has rpm try the result without changing anything.
+# names given are erased, and has rpm try what the install will do with it
+# without changing anything.
 #
 #   rpm_require_installable <erased name>... -- [planner args] -- <rpm files>
 #
 # The install erases packages before it lays anything down, chrony among them,
 # and a refusal that comes after that leaves a node with no time service. So
-# the refusal comes first. What rpm reports about a package that is about to be
-# erased is left out: that is the erase doing what it is for
+# the refusal comes first. The rpms are given in the order their directories
+# are installed in, which is what rpm_test_in_turn tries them in
 rpm_require_installable() {
   local erased=()
   while [[ $# -gt 0 && $1 != "--" ]]; do
@@ -203,44 +204,157 @@ rpm_require_installable() {
   local plan
   plan=$(rpm_plan "${assume_args[@]}" "$@") || die "[ERROR] Failed to plan the rpms of the bundle"
 
+  local left_out
+  left_out=$(rpm_plan_left_out <<< "$plan")
+  [[ -n $left_out ]] &&
+    die "[ERROR] The bundle can not put a package this installer needs on this node, and the node does not hold it. Nothing was changed:\n${left_out}\n$RPM_LEFT_OUT_ADVICE"
+
   local to_install=()
-  local left_out=""
+  mapfile -t to_install < <(rpm_plan_installs <<< "$plan")
+
+  local problems
+  problems=$(rpm_test_in_turn "${erased[@]}" -- "${to_install[@]}") ||
+    die "[ERROR] rpm refuses the packages of the bundle on this node. Nothing was changed:\n$problems\n$RPM_INSTALLED_ADVICE"
+
+  return 0
+}
+
+RPM_LEFT_OUT_ADVICE="The node holds a package built from the same source newer than the bundle carries it, and the installer does not move a node back. Install the package from the repository of the node at the version the node is on, or use a bundle whose packages are at least as new as the node"
+
+RPM_INSTALLED_ADVICE="A package listed as \"needed by (installed)\" is one this node holds that the bundle would break. Remove it if the node does not need it, or install it at the version it asks for"
+
+# The rpms a plan, read on stdin, says go in, one path per line
+rpm_plan_installs() {
+  local action
+  local path
+  local reason
+  while IFS=$'\t' read -r action path reason; do
+    [[ $action = "install" ]] && printf '%s\n' "$path"
+  done
+
+  return 0
+}
+
+# The packages a plan, read on stdin, leaves out that the installer needs and
+# the node does not hold, one indented line each.
+#
+# A package left out with its source is one the node does not need unless
+# something says so, and rpm speaks for what the other packages need. It can
+# not speak for the installer: the package a directory is named for is there
+# because a script of this installer runs what it lays down, and the plan
+# leaves it out like any other when the node holds another package of its
+# source newer than the bundle - libnfsidmap beside nfs-utils on a node one
+# minor ahead of the bundle. The install then ended well with no nfs-utils on
+# the node, and the script that starts its services was the one to fail,
+# naming this one
+rpm_plan_left_out() {
   local action
   local path
   local reason
   local package
   while IFS=$'\t' read -r action path reason; do
-    [[ $action = "install" ]] && to_install+=("$path")
-
-    # A package left out with its source is one the node does not need unless
-    # something says so, and rpm speaks for what the other packages need. It
-    # can not speak for the installer: the package a directory is named for is
-    # there because a script of this installer runs what it lays down, and the
-    # plan leaves it out like any other when the node holds another package of
-    # its source newer than the bundle - libnfsidmap beside nfs-utils on a node
-    # one minor ahead of the bundle. The install then ended well with no
-    # nfs-utils on the node, and the script that starts its services was the
-    # one to fail, naming this one
     [[ $action = "skip" && $reason = "source "*" is kept: "* ]] || continue
     package=$(rpm -qp --queryformat '%{NAME}' "$path" 2>/dev/null || true)
     [[ -n $package && $package = "$(basename "$(dirname "$path")")" ]] || continue
     rpm -q "$package" &>/dev/null && continue
-    left_out+="\tpackage[\"$package\"] from $(basename "$path"): $reason\n"
-  done <<< "$plan"
+    printf '\tpackage["%s"] from %s: %s\n' "$package" "$(basename "$path")" "$reason"
+  done
 
-  [[ -n $left_out ]] &&
-    die "[ERROR] The bundle can not put a package this installer needs on this node, and the node does not hold it. Nothing was changed:\n${left_out}The node holds a package built from the same source newer than the bundle carries it, and the installer does not move a node back. Install the package from the repository of the node at the version the node is on, or use a bundle whose packages are at least as new as the node"
+  return 0
+}
 
-  [[ ${#to_install[@]} = 0 ]] && return 0
+# Has rpm try to lay the rpms given down onto the node, as it will be once the
+# names given are erased, and changes nothing. Prints what rpm refuses and
+# fails when it refuses anything.
+#
+#   rpm_test_problems <erased name>... -- <rpm files>
+#
+# What rpm reports about a package that is about to be erased is left out:
+# that is the erase doing what it is for
+rpm_test_problems() {
+  local erased=()
+  while [[ $# -gt 0 && $1 != "--" ]]; do
+    erased+=("$1")
+    shift
+  done
+  shift
+
+  [[ $# = 0 ]] && return 0
 
   local test_output
-  test_output=$(rpm -Uvh --test --force "${to_install[@]}" 2>&1) && return 0
+  test_output=$(rpm -Uvh --test --force "$@" 2>&1) && return 0
 
-  local erased_pattern
-  erased_pattern=$(IFS='|'; echo "${erased[*]}")
-  local problems
-  problems=$(grep -E $'^\t' <<< "$test_output" | grep -Ev "(^|[[:space:](])(${erased_pattern})([-[:space:]]|$)" || true)
+  local problems=$test_output
+  if [[ ${#erased[@]} -gt 0 ]]; then
+    local erased_pattern
+    erased_pattern=$(IFS='|'; echo "${erased[*]}")
+    problems=$(grep -E $'^\t' <<< "$test_output" | grep -Ev "(^|[[:space:](])(${erased_pattern})([-[:space:]]|$)" || true)
+  else
+    problems=$(grep -E $'^\t' <<< "$test_output" || echo "$test_output")
+  fi
   [[ -z $problems ]] && return 0
 
-  die "[ERROR] rpm refuses the packages of the bundle on this node. Nothing was changed:\n$problems\nA package listed as \"needed by (installed)\" is one this node holds that the bundle would break. Remove it if the node does not need it, or install it at the version it asks for"
+  printf '%s\n' "$problems"
+
+  return 1
+}
+
+# Has rpm try the rpms given the way the install lays them down: a directory at
+# a time, in the order given, each onto the node the directories before it
+# left. Prints what rpm refuses, under the directory whose turn it is, and
+# fails when it refuses anything.
+#
+#   rpm_test_in_turn <erased name>... -- <rpm files, a directory after another>
+#
+# Trying them all as one transaction is not the same question. It said yes to a
+# node that held libselinux-devel at the version of its libselinux: the bundle
+# carries libselinux-devel too, in its last directory, so the transaction that
+# raised both together held. The install raised libselinux with nfs-utils, the
+# first directory, and rpm refused that one on the libselinux-devel the node
+# still had - after chrony had been erased.
+#
+# So each directory is tried together with every one before it. The node a
+# directory is laid onto is the one those left, and rpm checks what a
+# transaction leaves: a directory goes in alone exactly when the node holds
+# together once it is in, and that is what trying it with the ones before it
+# asks. What a directory was refused for is not said again for the ones after
+# it, which are refused for it as well
+rpm_test_in_turn() {
+  local erased=()
+  while [[ $# -gt 0 && $1 != "--" ]]; do
+    erased+=("$1")
+    shift
+  done
+  shift
+
+  local files=("$@")
+  local said=""
+  local report=""
+  local i
+  local dir
+  local problems
+  local line
+  local fresh
+  for ((i = 0; i < ${#files[@]}; i++)); do
+    dir=$(dirname "${files[$i]}")
+    # The last rpm of a directory is where its turn ends
+    [[ $((i + 1)) -lt ${#files[@]} && $(dirname "${files[$((i + 1))]}") = "$dir" ]] && continue
+
+    problems=$(rpm_test_problems "${erased[@]}" -- "${files[@]:0:$((i + 1))}") && continue
+
+    fresh=""
+    while IFS= read -r line; do
+      [[ -z $line ]] && continue
+      grep -qxF -- "$line" <<< "$said" && continue
+      fresh+="$line"$'\n'
+    done <<< "$problems"
+    said+="$problems"$'\n'
+    [[ -n $fresh ]] && report+="  directory[\"$(basename "$dir")\"]:"$'\n'"$fresh"
+  done
+
+  [[ -z $said ]] && return 0
+
+  printf '%s' "$report"
+
+  return 1
 }

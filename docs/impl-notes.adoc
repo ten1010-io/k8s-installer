@@ -4319,6 +4319,87 @@ rhel 10.3 의 커널은 세 가지를 다 봤습니다. 번들의 커널은 `6.1
 . `upgrade-cluster.yml` 이 `install-packages.sh --update` 를 지나가고, 인벤토리의
   `kernel_cmdline_extra_args` 가 grubby 를 거쳐 재부팅 뒤 `/proc/cmdline` 에 보임
 
+=== 패키지가 들어가는지는 어느 노드도 바꾸기 전에 모든 노드에 묻습니다
+
+`setup-venv.sh`, `setup-kernel.sh`, `install-packages.sh` 는 각자 노드를 바꾸기 전에 rpm·apt 에게 물어 거부합니다.
+그러나 **자기 차례에, 자기 것만** 묻습니다. `install-packages.sh` 의 차례는 venv 를 만들고 커널을 깔고 재부팅한
+뒤이고, 그 앞에서 chrony 를 지웁니다. 한 사이트의 rhel 9.6/8.6 혼합 클러스터가 그 자리에서 넷을 만났습니다:
+
+. 9.6 노드의 `openssl-devel` 이 openssl 을 3.2.2 에 묶어, 번들 python3.12 의 `ensurepip` 이 실패
+. 다시 쓴 옛 venv 에 pydantic 이 없음
+. 8.6 노드의 `selinux-policy-minimum`·`-mls` 가 selinux-policy 를 묶어 번들 nfs-utils 가 거부됨
+. `libselinux-devel` 이 libselinux 를 묶어 설치가 거부됨
+
+한 노드가 거부되면 다음 노드의 같은 문제는 다음 런에서야 나오고, 사이트는 `--nodeps` 로 넘어갔습니다.
+
+그래서 `scripts/all-node/linux-package/check-packages.sh` 가 노드를 하나도 바꾸지 않고 **이 런이 깔 것 전부**를
+rpm·apt 에게 묻습니다. 따로 만든 판단이 아니라 설치가 쓰는 것을 그대로 씁니다 — 디렉토리 목록과 지우는
+패키지는 `package-sets.sh` 로 옮겨 세 스크립트가 같이 읽고, 계획은 `rpm_plan`·`deb_plan`, 시험은
+`rpm_test_in_turn`·`deb_test_in_turn` 입니다. 그래서 점검이 통과시킨 노드를 설치가 거부하거나 그 반대가
+되지 않습니다. 묻는 것은 rpm·apt 가 아는 것, 곧 패키지가 선언한 의존뿐입니다(ELF 를 뒤지지 않습니다).
+라이브러리를 심볼 버전째 링크하면 rpm 이 그것을 요구에 적으므로 openssl 의 경우는 이 안에 들어옵니다.
+
+* **어디서.** `setup-k8s-installer.yml` 은 페이로드를 푼 직후, `setup-venv.sh` 전에(venv·커널까지).
+  `upgrade-k8s-installer.yml` 도 같은 자리(venv 만). `setup-cluster.yml`·`add-node.yml` 은 맨 앞(커널까지),
+  `upgrade-cluster.yml` 은 `begin-playbook` 바로 뒤. 어느 단계를 묻는지는 가져오는 플레이북이 정합니다.
+* **모아서 한 번.** 노드에서는 `raw` 로 돌리고(페이로드만 받은 노드엔 python 이 없습니다) 실패로 치지
+  않습니다. localhost 가 rc 가 0 이 아닌 노드를 전부 모아 `Node["x"]:` 아래 그 노드가 한 말을 늘어놓고 한 번에
+  멈춥니다.
+* **처방.** 거부의 원인으로 노드의 패키지가 이름 불리면(계획기가 소스를 붙잡은 까닭, rpm 의
+  `needed by (installed)`, apt 의 계획에 없던 `Remv`) `rpm -e --test`·`apt-get -s remove` 로 그것을 요구하는 것이
+  있는지 봅니다. 없으면 `dnf remove <이름>` 으로 번들이 들어간다고 말하고, 있으면 그 이름들을 댑니다.
+
+==== 한 트랜잭션은 디렉토리 차례와 다른 질문입니다
+
+처음에는 깔 것 전부를 한 트랜잭션으로 `rpm -Uvh --test` 했고, `rpm_require_installable` 도 그랬습니다. 8.6 노드에
+`libselinux-devel-2.9-5.el8`(노드의 libselinux 와 같은 버전)만 남겨 두자 둘 다 통과했습니다 — 번들도
+`libselinux-devel` 을 마지막 `devel` 디렉토리에 들고 있어 한 트랜잭션에서는 둘이 같이 올라가기 때문입니다.
+그런데 설치는 디렉토리 하나씩 rpm 에 넘기고, libselinux 는 첫 디렉토리 `nfs-utils` 와 같이 올라갑니다. 실제
+`setup-cluster.yml` 은 chrony 를 지운 뒤 거기서 멈췄습니다:
+
+----
+libselinux(x86-64) = 2.9-5.el8 is needed by (installed) libselinux-devel-2.9-5.el8.x86_64
+----
+
+사이트가 만난 넷째가 이것입니다. 그래서 둘 다 **디렉토리 차례로** 묻습니다. k 번째 디렉토리는 앞의 것들과
+함께 시험합니다 — rpm 은 트랜잭션이 남기는 상태를 검사하므로, 앞 디렉토리들이 남긴 노드에 k 번째를 얹는
+것과 같은 질문입니다. 앞에서 거부된 줄은 뒤 디렉토리에서 다시 말하지 않습니다. 고친 뒤 같은 노드는
+`directory["nfs-utils"]` 아래 그 줄과 `dnf remove libselinux-devel` 처방으로 아무것도 바꾸기 전에 거부됐고,
+지우자 `setup-cluster.yml` 이 지나갔습니다. 노드당 12초 안팎입니다(디렉토리 수만큼 rpm 을 부릅니다).
+
+==== ensurepip 실패는 --nodeps 의 결과입니다
+
+9.6 노드에 `openssl`·`openssl-libs`·`openssl-devel` 을 `1:3.2.2-6.el9_5.1` 로 두면 계획기는 `openssl-devel` 이
+소스를 붙잡는 것을 보고 openssl 을 노드대로 두고, rpm 은 번들의 `python3.12-libs-3.12.16-2.el9_9` 가 요구하는
+`libcrypto.so.3(OPENSSL_3.3.0)`·`(OPENSSL_3.4.0)` 을 대며 거부합니다. 지금 코드도, 그 전 코드도 거부합니다.
+같은 노드에 `--nodeps` 로 밀어 넣으면 `_ssl` 이 `version OPENSSL_3.3.0 not found` 로 못 올라와 `ensurepip` 이
+0 이 아닌 값으로 끝납니다 — 사이트에서 본 그대로입니다. 결함이 아니라 우회의 결과이고, 이제는 그 거부가
+venv 를 만들기 전에 모든 노드에서 한 번에 나옵니다. 같은 노드에서 `install-packages.sh` 몫으로는 번들 systemd 의
+`OPENSSL_3.4.0` 요구도 나옵니다. 처방은 `openssl-devel` 을 대되, 그 노드에서는 `kernel-devel` 이 그것을 요구하므로
+혼자 지우라고 하지 않고 그 이름을 댑니다.
+
+==== 8.6·8.8·8.9 이미지는 번들이 들어가지 않습니다
+
+위의 <<rhel 과 우분투의 closure 는 지원 하한에서 뽑습니다>> 는 z-stream gmp(`6.1.2-11.el8_6.1` 등)를 가진
+노드에 번들의 gmp-devel 이 "들어가지 않을 뿐" 이라고 적었지만, 같은 `devel` 디렉토리의 `nettle-devel` 이
+`gmp-devel` 을 요구하므로 설치가 거부됩니다(`gmp-devel(x86-64) is needed by nettle-devel-3.4.1-7.el8`). main 의
+`rpm_require_installable` 로도 같습니다. 이 점검은 이제 그것을 맨 앞에서 말합니다. 번들 쪽 수정은 따로 남깁니다.
+아래 실측의 클러스터는 그 셋을 `dnf downgrade gmp-6.1.2-11.el8` 로 넘겼습니다.
+
+==== 실측 (2026-12-05, EC2)
+
+* **충돌 리그.** 9.6 제어 노드 + 9.6(openssl-devel + kernel-devel) + 8.6(libselinux-devel, selinux-policy-minimum·mls)
+  + 깨끗한 9.6·8.6·우분투 22.04. `setup-k8s-installer.yml` 이 두 노드의 충돌과 8.6 의 gmp 를 한 번에 대고 멈췄고,
+  모든 노드의 `rpm -qa` 가 그대로였습니다(venv 도 안 생김). 처방대로 지우자 통과. selinux 변형만 다시 깐 뒤
+  `setup-cluster.yml` 은 `begin-playbook` 바로 뒤에서 그 노드 하나를 대고 멈췄고, 역시 아무 노드도 바뀌지
+  않았습니다.
+* **깨끗한 이미지 서른다섯.** rhel 8.0~8.10, 9.0~9.8, 10.0~10.2, 우분투 22.04.0~.5, 24.04.0~.5 를 한 대씩 새로
+  띄워 venv·커널·설치 전부를 묻게 했습니다. 서른둘이 통과, 8.6·8.8·8.9 는 위의 gmp 로 거부. 모두 전후 패키지
+  목록이 같았습니다.
+* **클러스터 넷.** rhel 8(열한 마이너), rhel 9(아홉), rhel 10(셋), 우분투(열둘)를 각각 한 클러스터로
+  `setup-k8s-installer.yml` → `setup-control-node.yml` → `setup-cluster.yml`. 점검이 통과시킨 노드에 설치가 그대로
+  들어갔습니다.
+
 === 노드 안의 순서는 의존관계가 정합니다
 
 drain 이 패키지보다 먼저입니다. 컨테이너 런타임을 갈아치우면 그 노드의 파드가 전부 재생성되기

@@ -2,6 +2,11 @@
   vars:
     playbook: "upgrade-cluster"
 
+# Before anything is written: install-packages.sh --update would refuse a node
+# whose packages pin what the bundle replaces, with the nodes before it already
+# drained and upgraded. See tasks/check-packages.yml
+- import_playbook: tasks/check-packages.yml
+
 # The three plays of prepare-vars.yml are spelled out here rather than imported,
 # because the upgradability check has to sit in the middle of them: after
 # gather-facts, which is what works out which node the control plane is asked

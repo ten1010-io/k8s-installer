@@ -395,12 +395,6 @@ deb_install_files() {
 # names given are removed, and has apt simulate it without changing anything.
 #
 #   deb_require_installable <removed name>... -- <deb files>
-#
-# apt rather than dpkg, because apt is what says what a transaction would take
-# away: handed debs that break a package of the node, it plans to remove that
-# package, where dpkg would stop half way. A removal the install did not ask
-# for, or a dependency nothing here satisfies, refuses the node while it is
-# still untouched
 deb_require_installable() {
   local removed=()
   while [[ $# -gt 0 && $1 != "--" ]]; do
@@ -418,14 +412,49 @@ deb_require_installable() {
   deb_assume_absent=("${saved_absent[@]}")
 
   local to_install=()
+  mapfile -t to_install < <(deb_plan_installs <<< "$plan")
+
+  local problems
+  problems=$(deb_test_in_turn "${removed[@]}" -- "${to_install[@]}") ||
+    die "[ERROR] apt refuses the packages of the bundle on this node, or would remove packages of it to lay them down. Nothing was changed:\n$problems\n$DEB_REMOVED_ADVICE"
+
+  return 0
+}
+
+DEB_REMOVED_ADVICE="A package apt would remove (Remv) depends on a version of something the bundle replaces. Remove it if the node does not need it"
+
+# The debs a plan, read on stdin, says go in, one path per line
+deb_plan_installs() {
   local action
   local path
   local reason
   while IFS=$'\t' read -r action path reason; do
-    [[ $action = "install" ]] && to_install+=("$(realpath "$path")")
-  done <<< "$plan"
+    [[ $action = "install" ]] && realpath "$path"
+  done
 
-  [[ ${#to_install[@]} = 0 ]] && return 0
+  return 0
+}
+
+# Has apt simulate laying the debs given down onto the node, together with the
+# removal of the names given, and changes nothing. Prints what apt refuses, or
+# what it would remove that was not asked for, and fails when there is any.
+#
+#   deb_test_problems <removed name>... -- <deb files>
+#
+# apt rather than dpkg, because apt is what says what a transaction would take
+# away: handed debs that break a package of the node, it plans to remove that
+# package, where dpkg would stop half way. A removal the install did not ask
+# for, or a dependency nothing here satisfies, refuses the node while it is
+# still untouched
+deb_test_problems() {
+  local removed=()
+  while [[ $# -gt 0 && $1 != "--" ]]; do
+    removed+=("$1")
+    shift
+  done
+  shift
+
+  [[ $# -eq 0 ]] && return 0
 
   # Only what is installed is named for removal. apt fails on a name it can not
   # find, and an air gapped node has no package lists to find the others in
@@ -438,15 +467,70 @@ deb_require_installable() {
   done
 
   local output
-  output=$(apt-get -s -q --allow-downgrades --allow-change-held-packages \
-    -o Debug::NoLocking=1 install "${to_install[@]}" "${removals[@]}" 2>&1) ||
-    die "[ERROR] apt refuses the packages of the bundle on this node. Nothing was changed:\n$output"
+  if ! output=$(apt-get -s -q --allow-downgrades --allow-change-held-packages \
+    -o Debug::NoLocking=1 install "$@" "${removals[@]}" 2>&1); then
+    printf '%s\n' "$output"
+    return 1
+  fi
 
-  local removed_pattern
-  removed_pattern=$(IFS='|'; echo "${removed[*]}")
   local unexpected
-  unexpected=$(grep -E '^Remv ' <<< "$output" | grep -Ev "^Remv (${removed_pattern})[ :]" || true)
+  if [[ ${#removed[@]} -gt 0 ]]; then
+    local removed_pattern
+    removed_pattern=$(IFS='|'; echo "${removed[*]}")
+    unexpected=$(grep -E '^Remv ' <<< "$output" | grep -Ev "^Remv (${removed_pattern})[ :]" || true)
+  else
+    unexpected=$(grep -E '^Remv ' <<< "$output" || true)
+  fi
   [[ -z $unexpected ]] && return 0
 
-  die "[ERROR] Installing the bundle would remove packages of this node. Nothing was changed:\n$unexpected\nThose depend on a version of something the bundle replaces. Remove them if the node does not need them"
+  printf '%s\n' "$unexpected"
+
+  return 1
+}
+
+# Has apt simulate the debs given the way the install lays them down: a
+# directory at a time, in the order given, each onto the node the directories
+# before it left. Prints what apt refuses or would remove, under the directory
+# whose turn it is, and fails when there is any. Why each directory is tried
+# with every one before it is said at rpm_test_in_turn of rpm-common.sh: dpkg
+# is handed one directory at a time just as rpm is.
+#
+#   deb_test_in_turn <removed name>... -- <deb files, a directory after another>
+deb_test_in_turn() {
+  local removed=()
+  while [[ $# -gt 0 && $1 != "--" ]]; do
+    removed+=("$1")
+    shift
+  done
+  shift
+
+  local files=("$@")
+  local said=""
+  local report=""
+  local i
+  local dir
+  local problems
+  local line
+  local fresh
+  for ((i = 0; i < ${#files[@]}; i++)); do
+    dir=$(dirname "${files[$i]}")
+    [[ $((i + 1)) -lt ${#files[@]} && $(dirname "${files[$((i + 1))]}") = "$dir" ]] && continue
+
+    problems=$(deb_test_problems "${removed[@]}" -- "${files[@]:0:$((i + 1))}") && continue
+
+    fresh=""
+    while IFS= read -r line; do
+      [[ -z $line ]] && continue
+      grep -qxF -- "$line" <<< "$said" && continue
+      fresh+="$line"$'\n'
+    done <<< "$problems"
+    said+="$problems"$'\n'
+    [[ -n $fresh ]] && report+="  directory[\"$(basename "$dir")\"]:"$'\n'"$fresh"
+  done
+
+  [[ -z $said ]] && return 0
+
+  printf '%s' "$report"
+
+  return 1
 }

@@ -76,6 +76,8 @@ parse_params "$@"
 source "$SCRIPT_DIR_PATH/all-node/linux-package/rpm-common.sh"
 # shellcheck source=all-node/linux-package/deb-common.sh
 source "$SCRIPT_DIR_PATH/all-node/linux-package/deb-common.sh"
+# shellcheck source=all-node/linux-package/package-sets.sh
+source "$SCRIPT_DIR_PATH/all-node/linux-package/package-sets.sh"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
@@ -158,10 +160,12 @@ remove_venv_if_forced() {
 }
 
 ubuntu2204_setup() {
-  if [[ $(ubuntu2204_is_installed python3\.10-venv) = "false" ]]; then
+  local dirs=()
+  mapfile -t dirs < <(venv_package_dirs ubuntu22.04)
+  if [[ ${#dirs[@]} -gt 0 ]]; then
     local base="$KI_OPT_BUNDLE_PATH/linux-packages/ubuntu22.04/$ARCH"
     export DEBIAN_FRONTEND=noninteractive
-    ubuntu_plan_dirs "$base/python3.10" "$base/python3" "$base/python3-distutils" "$base/python3.10-venv"
+    ubuntu_plan_dirs "${dirs[@]/#/$base/}"
     ubuntu_install_dir "$base/python3.10"
     # python3-minimal before the rest of python3, which the others pre-depend on
     local minimal=()
@@ -198,10 +202,12 @@ ubuntu2204_setup() {
 }
 
 ubuntu2404_setup() {
-  if [[ $(ubuntu2404_is_installed python3\.12-venv) = "false" ]]; then
+  local dirs=()
+  mapfile -t dirs < <(venv_package_dirs ubuntu24.04)
+  if [[ ${#dirs[@]} -gt 0 ]]; then
     local base="$KI_OPT_BUNDLE_PATH/linux-packages/ubuntu24.04/$ARCH"
     export DEBIAN_FRONTEND=noninteractive
-    ubuntu_plan_dirs "$base/python3.12" "$base/python3.12-venv"
+    ubuntu_plan_dirs "${dirs[@]/#/$base/}"
     ubuntu_install_dir "$base/python3.12"
     ubuntu_install_dir "$base/python3.12-venv"
     export DEBIAN_FRONTEND=""
@@ -230,9 +236,10 @@ ubuntu2404_setup() {
 }
 
 rhel8_setup() {
-  if [[ $(rhel_is_installed python3\.12) = "false" ]]; then
-    rhel_install_dir "$KI_OPT_BUNDLE_PATH/linux-packages/rhel8/$ARCH/python3.12"
-  fi
+  local dir
+  for dir in $(venv_package_dirs rhel8); do
+    rhel_install_dir "$KI_OPT_BUNDLE_PATH/linux-packages/rhel8/$ARCH/$dir"
+  done
 
   if [[ -e $KI_OPT_VENV_PATH ]]; then
     msg "[INFO] K8s installer will use existing venv"
@@ -274,7 +281,10 @@ rhel8_setup() {
 # an openssl at least as new as the ones the directory brings, and downgrading
 # them breaks the packages of the node pinned to them, openssl-devel among them
 rhel9_setup() {
-  rhel_install_dir "$KI_OPT_BUNDLE_PATH/linux-packages/rhel9/$ARCH/python3.12"
+  local dir
+  for dir in $(venv_package_dirs rhel9); do
+    rhel_install_dir "$KI_OPT_BUNDLE_PATH/linux-packages/rhel9/$ARCH/$dir"
+  done
 
   rhel_create_venv
 
@@ -371,39 +381,6 @@ rhel_create_venv() {
   msg ""
   msg "[INFO] To activate venv, run the following"
   msg "source $KI_OPT_VENV_PATH/bin/activate"
-
-  return 0
-}
-
-ubuntu2204_is_installed() {
-  local pkg_regex=$1
-
-  local exit_code=0
-  apt list --installed 2> /dev/null | grep "$pkg_regex" > /dev/null 2>/dev/null || exit_code=$?
-
-  if [[ $exit_code = "0" ]]; then echo "true"; else echo "false"; fi
-
-  return 0
-}
-
-ubuntu2404_is_installed() {
-  local pkg_regex=$1
-
-  local exit_code=0
-  apt list --installed 2> /dev/null | grep "$pkg_regex" > /dev/null 2>/dev/null || exit_code=$?
-
-  if [[ $exit_code = "0" ]]; then echo "true"; else echo "false"; fi
-
-  return 0
-}
-
-rhel_is_installed() {
-  local pkg_regex=$1
-
-  local exit_code=0
-  yum list installed --disableplugin subscription-manager 2> /dev/null | grep "$pkg_regex" > /dev/null 2>/dev/null || exit_code=$?
-
-  if [[ $exit_code = "0" ]]; then echo "true"; else echo "false"; fi
 
   return 0
 }

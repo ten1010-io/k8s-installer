@@ -76,6 +76,8 @@ parse_params "$@"
 source "$SCRIPT_DIR_PATH/rpm-common.sh"
 # shellcheck source=deb-common.sh
 source "$SCRIPT_DIR_PATH/deb-common.sh"
+# shellcheck source=package-sets.sh
+source "$SCRIPT_DIR_PATH/package-sets.sh"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
@@ -92,21 +94,6 @@ yq_cmd=""
 
 k8s_minor_version=""
 k8s_packages_path=""
-
-# What a rhel install erases before it lays the bundle down: the time services
-# the bundled chrony replaces, and the container tools containerd.io conflicts
-# with
-RHEL_ERASED_PACKAGES=(systemd-timesyncd ntp chrony podman runc systemd-container)
-
-# What an ubuntu install removes before it lays the bundle down: the time
-# services that are not systemd-timesyncd, which is the one setup-ntp-client.sh
-# runs on an ubuntu. systemd-timesyncd itself is left where it is: the systemd
-# directory carries it and goes in at its version (setup_deb_plan_args), so
-# there is nothing a removal would do that the install does not
-UBUNTU_REMOVED_PACKAGES=(ntp chrony)
-
-# The directories of an ubuntu, in the order the dependencies between them want
-UBUNTU_DEB_DIRS=(nfs-common systemd dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
 
 # The units of the iscsi initiator and of multipath, as patterns systemctl
 # matches unit files by, rather than as a list of names.
@@ -257,18 +244,8 @@ rhel10_install() {
   rhel_install rhel10
 }
 
-# rhel 8, 9 and 10 are one path over three directories. The closure of each was
-# resolved on the oldest minor the release supports against what that minor
-# already has (tools/build-bundle-packages.sh), so a directory holds the
-# principal package and whatever an old minor lacks for it, and the three
-# directories hold the same names in the same order. What one rhel needs and
-# another does not, such as the libcgroup of 8 or the devel headers only its
-# bundle carries, is inside the directory that asked for it or is a directory
-# the other two leave empty.
-#
-# iptables is the one principal whose package differs: on 8 it is iptables
-# itself with the ebtables shim beside it, and from 9 on the only thing that
-# provides what kubelet and docker ask for is iptables-nft
+# rhel 8, 9 and 10 are one path over three directories, which
+# rhel_package_dirs of package-sets.sh names
 rhel_install() {
   local os_dir=$1
 
@@ -278,21 +255,12 @@ rhel_install() {
   require_declared_packages "$os_dir" rpm
   setup_rpm_plan_args
 
-  # The openssl systemd brings is one the sshd of an old minor refuses to load,
-  # so the openssh built against it follows at once. Its package restarts sshd;
-  # the connection this runs over survives that, and the next one is served by
-  # the new daemon. On a minor that already holds both at a newer version, the
-  # plan keeps the two of them
-  local dirs=(nfs-utils chrony container-selinux containerd systemd openssh fuse-overlayfs slirp conntrack)
-  if [[ $(rhel_is_installed "^libibverbs\.") = "false" ]]; then
-    dirs+=(libibverbs)
-  fi
-  # iptables: iptables itself on 8, iptables-nft from 9 on. devel: the headers of
-  # what came before, which only the rhel 8 bundle carries; empty on the others
-  # The iscsi initiator, multipath and the scsi tools beside them, before devel,
-  # which is last for the reason tools/build-bundle-packages.sh gives
-  dirs+=(iptables nftables docker nvidia-container-toolkit ethtool iproute socat)
-  dirs+=(iscsi-initiator-utils device-mapper-multipath sg3_utils lsscsi devel)
+  # The package of openssh restarts sshd; the connection this runs over
+  # survives that, and the next one is served by the new daemon. On a minor that
+  # already holds openssl and openssh at a newer version, the plan keeps the two
+  # of them
+  local dirs=()
+  mapfile -t dirs < <(rhel_package_dirs)
 
   local base="$ki_opt_bundle_path/linux-packages/$os_dir/$arch"
   rhel_require_installable "$base" "${dirs[@]}"
@@ -682,17 +650,6 @@ rhel_reexec_systemd_if_installed() {
 
   kill -TERM 1
   wait_systemd_ready 300
-
-  return 0
-}
-
-rhel_is_installed() {
-  local pkg_regex=$1
-
-  local exit_code=0
-  yum list installed --disableplugin subscription-manager 2> /dev/null | grep "$pkg_regex" > /dev/null 2>/dev/null || exit_code=$?
-
-  if [[ $exit_code = "0" ]]; then echo "true"; else echo "false"; fi
 
   return 0
 }

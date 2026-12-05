@@ -96,6 +96,22 @@
         - name: Delete temporary payload archive
           raw: "sudo rm -f {{ ki_tmp_payload_path }}"
 
+# Before setup-venv.sh, which is the first thing to change the packages of a
+# node, and after the payload, which is what is checked. Every step of the
+# build that lays packages down is tried here, so that a node that would be
+# refused by install-packages.sh is refused before it is given a venv, a kernel
+# and a reboot. See the file
+- import_playbook: tasks/check-packages.yml
+  vars:
+    package_check_venv: true
+    package_check_kernel: true
+
+- hosts: all:!localhost:!broken_node
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - when: inventory_hostname != ki_control_node_ih
+      block:
         - name: Execute setup-venv.sh
           raw: "sudo {{ ki_opt_scripts_path }}/setup-venv.sh --root-path {{ ki_opt_root_path }}"
 

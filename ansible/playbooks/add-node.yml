@@ -8,6 +8,14 @@
 - import_playbook: tasks/derive-target-nodes.yml
   when: ki_target_nodes_from_inventory | bool
 
+# Before anything is written to a node: install-packages.sh would refuse a node
+# whose packages pin what the bundle replaces, and by then the node has been
+# given its ephemeral storage, its kernel and a reboot. See
+# tasks/check-packages.yml
+- import_playbook: tasks/check-packages.yml
+  vars:
+    package_check_kernel: true
+
 # Before prepare-vars.yml, whose gather-facts measures the filesystem this
 # provides. See tasks/setup-ephemeral-storage.yml
 - import_playbook: tasks/setup-ephemeral-storage.yml
