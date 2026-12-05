@@ -302,9 +302,12 @@ rhel9_setup() {
 # has no venv package of its own would have nothing to make the environment
 # with, and no repository to get one from. So the interpreter follows the
 # bundle, downgrade and all, which is the python of the newest point release
-# the bundle was built against. dpkg refuses it only where the node pins that
-# python from outside the directories (a libpython3.X-dev, say), and then it
-# refuses before anything of the node has moved.
+# the bundle was built against.
+#
+# dpkg does not refuse a node that pins that python from outside the
+# directories, a libpython3.X-dev say: it moves the python and leaves that
+# package broken. So apt is asked first, the way install-packages.sh asks it,
+# and such a node is refused before anything of it has moved.
 #
 # Planned as one all the same: what the node already holds at the bundled
 # version is not handed over, and python3-minimal is named by two directories
@@ -320,6 +323,7 @@ ubuntu_plan_dirs() {
     done < <(deb_files_of "$dir")
   done
 
+  deb_require_installable -- "${files[@]}"
   deb_plan_install "${files[@]}"
 
   return 0

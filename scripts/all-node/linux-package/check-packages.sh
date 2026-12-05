@@ -571,7 +571,7 @@ say_blockers() {
       requirers=$(rpm -e --test "$name" 2>&1 | sed -n 's/.*needed by (installed) //p' | sort -u | tr '\n' ' ' || true)
     else
       deb_is_installed "$name" || continue
-      requirers=$(apt-get -s -q -o Debug::NoLocking=1 remove "$name" 2>/dev/null | sed -n 's/^Remv \([^ :]*\).*/\1/p' | grep -vx -- "$name" | sort -u | tr '\n' ' ' || true)
+      requirers=$(deb_apt_simulate remove "$name" 2>/dev/null | sed -n 's/^Remv \([^ :]*\).*/\1/p' | grep -vx -- "$name" | sort -u | tr '\n' ' ' || true)
     fi
     echo "    package[\"$name\"]"
     local said

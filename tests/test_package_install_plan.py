@@ -17,6 +17,7 @@ the node holds. These need a bash; on windows the one of git is named through
 KI_TEST_BASH, since the bash on PATH there may be the one of wsl.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -540,8 +541,46 @@ def test_a_removal_apt_plans_beyond_what_the_install_removes_is_a_problem(host):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["Remv libssl-dev [3.0.2-0ubuntu1.18]"]
-    assert host.calls() == ["-s -q --allow-downgrades --allow-change-held-packages "
-                            "-o Debug::NoLocking=1 install systemd/libssl3.deb chrony-"]
+    [call] = host.calls()
+    assert re.fullmatch(
+        r"-s -q -o Debug::NoLocking=1 -o Dir::Etc::SourceList=\S+/sources\.list -o Dir::Etc::SourceParts=\S+ "
+        r"-o Dir::State::Lists=\S+ -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= "
+        r"--allow-downgrades --allow-change-held-packages install systemd/libssl3\.deb chrony-", call), call
+
+
+# What apt-get is pointed at for its sources and lists, as it finds them: the
+# repositories of the node would let apt upgrade a package the install leaves
+# pinned, where dpkg -i reaches for none
+APT_GET_REPOSITORY_STUB = """#!/usr/bin/env bash
+for arg in "$@"; do
+  case $arg in
+    Dir::Etc::SourceList=*|Dir::Etc::SourceParts=*|Dir::State::Lists=*)
+      path=${arg#*=}
+      if [[ -d $path ]]; then
+        echo "${arg%%=*} dir of $(find "$path" -mindepth 1 -not -name sources.list | wc -l) entries" >> "$STUB_LOG"
+      else
+        echo "${arg%%=*} file of $(wc -c < "$path") bytes" >> "$STUB_LOG"
+      fi
+      ;;
+  esac
+done
+"""
+
+
+def test_apt_is_asked_without_the_repositories_of_the_node(host):
+    (host.bin / "apt-get").write_text(APT_GET_REPOSITORY_STUB)
+    (host.bin / "apt-get").chmod(0o755)
+
+    result = host.run("deb-common.sh", """
+        deb_test_problems -- systemd/libsystemd0.deb
+        echo "rc=$?"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=0"
+    assert host.calls() == ["Dir::Etc::SourceList file of 0 bytes",
+                            "Dir::Etc::SourceParts dir of 0 entries",
+                            "Dir::State::Lists dir of 0 entries"]
 
 
 def test_the_removals_the_install_asks_for_are_not_a_problem(host):

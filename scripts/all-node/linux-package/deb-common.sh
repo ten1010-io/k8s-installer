@@ -423,6 +423,37 @@ deb_require_installable() {
 
 DEB_REMOVED_ADVICE="A package apt would remove (Remv) depends on a version of something the bundle replaces. Remove it if the node does not need it"
 
+# Has apt simulate what it is given, the arguments of apt-get after -s, on the
+# node as it is and with no repository: no sources, no package lists and no
+# cache built from them. Changes nothing.
+#
+#   deb_apt_simulate <apt-get arguments>
+#
+# The install hands the debs to dpkg -i, which reaches for nothing but the debs
+# and the node. apt asked with the repositories of a node that has lists of
+# them settles what dpkg will not: handed a libsystemd0 that a libsystemd-dev
+# of the node pins to its old version, it upgrades that libsystemd-dev from a
+# repository and the node passes; dpkg -i then lays the libsystemd0 down and
+# leaves the libsystemd-dev broken, since a versioned dependency of another
+# package does not stop it from upgrading one. Without the repositories apt
+# plans to remove the libsystemd-dev instead, which is the answer the install
+# is held to
+deb_apt_simulate() {
+  local empty
+  empty=$(mktemp -d) || die "[ERROR] Failed to make a temporary directory"
+  : > "$empty/sources.list"
+
+  local rc=0
+  apt-get -s -q -o Debug::NoLocking=1 \
+    -o Dir::Etc::SourceList="$empty/sources.list" -o Dir::Etc::SourceParts="$empty" \
+    -o Dir::State::Lists="$empty" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+    "$@" || rc=$?
+
+  rm -rf "$empty"
+
+  return $rc
+}
+
 # The debs a plan, read on stdin, says go in, one path per line
 deb_plan_installs() {
   local action
@@ -445,7 +476,10 @@ deb_plan_installs() {
 # away: handed debs that break a package of the node, it plans to remove that
 # package, where dpkg would stop half way. A removal the install did not ask
 # for, or a dependency nothing here satisfies, refuses the node while it is
-# still untouched
+# still untouched.
+#
+# apt is asked as deb_apt_simulate asks it, with nothing but the node and the
+# debs given, for the reason given there
 deb_test_problems() {
   local removed=()
   while [[ $# -gt 0 && $1 != "--" ]]; do
@@ -467,8 +501,8 @@ deb_test_problems() {
   done
 
   local output
-  if ! output=$(apt-get -s -q --allow-downgrades --allow-change-held-packages \
-    -o Debug::NoLocking=1 install "$@" "${removals[@]}" 2>&1); then
+  if ! output=$(deb_apt_simulate --allow-downgrades --allow-change-held-packages \
+    install "$@" "${removals[@]}" 2>&1); then
     printf '%s\n' "$output"
     return 1
   fi

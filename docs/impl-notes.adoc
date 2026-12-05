@@ -4396,6 +4396,29 @@ gmp-devel 도 뺍니다. 그런데 같은 `devel` 디렉토리의 `nettle-devel`
 의 헤더가 번들에서 오지 않습니다. 필요하면 노드의 저장소에서 노드 gmp 에 맞는 `gmp-devel` 을 깔면 됩니다
 — 노드가 그것을 제공하면 사슬은 끊기지 않습니다.
 
+==== 우분투에서 apt 는 노드의 저장소 없이 묻습니다
+
+우분투 충돌 리그에서 드러났습니다. 22.04.0 노드에 `python3.10-dev`·`libpython3.10-dev`(=3.10.4-3)와
+`libsystemd-dev`(=249.11-0ubuntu3)를 깔아 두었는데 점검이 통과시켰고, 이어서 `setup-venv.sh` 가 python3.10 을
+번들의 3.10.12 로 올리면서 두 헤더 패키지를 의존이 깨진 채로 남겼습니다(`apt-get check` 가 unmet dependencies).
+
+까닭은 둘이었습니다.
+
+* 점검의 `apt-get -s install` 은 노드에 설정된 저장소를 봅니다. 저장소 목록이 있는 노드에서는 apt 가
+  `python3.10-dev` 와 `libsystemd-dev` 를 저장소의 새 버전으로 **같이 올리는** 계획을 세워 문제없다고 답했습니다.
+  설치는 `dpkg -i` 로 번들의 deb 만 넘기므로 그 업그레이드는 일어나지 않습니다. 그래서 `deb_apt_simulate` 가
+  빈 소스 목록·빈 lists 디렉토리·캐시 없음으로 apt 를 부르고, 그러면 apt 는 `Remv python3.10-dev` 처럼 실제로
+  일어날 일을 말합니다. 폐쇄망 노드에도 예전에 받아 둔 목록이 남아 있을 수 있으니 같은 이야기입니다.
+* `dpkg -i` 는 다른 패키지의 버전 고정 의존(`Depends: python3.10 (= 3.10.4-3)`) 때문에 업그레이드를 거부하지
+  않습니다. 올리고 나서 그 패키지를 깨진 채 둡니다. `setup-venv.sh` 의 주석은 dpkg 가 거부한다고 적고 있었고,
+  실제로는 막는 것이 없었습니다. 이제 `ubuntu_plan_dirs` 가 dpkg 에 넘기기 전에 `deb_require_installable` 로
+  묻습니다. rpm 은 이 경우를 스스로 거부하므로 rhel 쪽은 그대로입니다.
+
+systemd 디렉토리는 원칙(principal) 디렉토리라 노드가 pin 을 쥐고 있어도 번들 버전으로 들어갑니다. 그래서
+`libsystemd-dev`·`libudev-dev` 는 지우라는 처방이 나옵니다. 반면 `libdbus-1-dev` 처럼 원칙이 아닌 소스를
+pin 하는 패키지는 계획기가 그 소스를 노드 버전으로 두므로 거부 사유가 아닙니다. 노드가 다른 까닭으로
+거부될 때 지우면 번들이 들어온다는 말이 함께 붙을 뿐입니다.
+
 ==== 실측 (2026-12-05, EC2)
 
 * **충돌 리그.** 9.6 제어 노드 + 9.6(openssl-devel + kernel-devel) + 8.6(libselinux-devel, selinux-policy-minimum·mls)
@@ -4414,6 +4437,14 @@ gmp-devel 도 뺍니다. 그런데 같은 `devel` 디렉토리의 `nettle-devel`
   `setup-k8s-installer.yml` → `setup-control-node.yml` → `setup-cluster.yml` 이 gmp 를 건드리지 않고 완주. 8.6·8.8·8.9
   는 gmp 를 이미지의 z-stream 빌드로 두고 gmp-devel·nettle-devel·gnutls-devel 없이(나머지 헤더는 들어감), 8.0·8.10 은
   넷 다 받았습니다.
+* **우분투 충돌 리그.** 24.04.0 제어 노드 + 22.04.0(`python3.10-dev`·`libpython3.10-dev`·`libsystemd-dev` 를
+  이미지 버전으로) + 24.04.5(`libsystemd-dev`·`libudev-dev` 를 한 단계 낮은 8.18 로, 그리고 `docker.io` 와 그것이
+  끌어온 `containerd`·`runc`). 고치기 전에는 `docker.io` 쪽만 거부되고 22.04 의 pin 은 저장소 때문에 통과했으며,
+  `setup-venv.sh` 가 그 노드의 python 헤더를 깨뜨렸습니다(위). 고친 뒤 새 22.04.0 로 다시 하니
+  `setup-k8s-installer.yml` 이 두 노드의 여덟 패키지를 한 번에 대고 멈췄고, 세 노드의 `dpkg -l` 이 그대로였습니다.
+  점검을 건너뛰고 22.04 에 `setup-venv.sh` 를 직접 돌려도 `directory["python3.10"]` 에서 거부하고 아무것도
+  바꾸지 않았습니다. 처방대로 지운 뒤 `setup-k8s-installer.yml` → `setup-control-node.yml` → `setup-cluster.yml`
+  완주, 두 노드 모두 `apt-get check` 가 깨끗했습니다.
 
 === 노드 안의 순서는 의존관계가 정합니다
 
