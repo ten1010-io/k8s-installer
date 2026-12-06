@@ -122,13 +122,20 @@ main() {
   local kind
   kind=$(package_manager)
 
-  local hostname_value
-  hostname_value=$(hostname 2>/dev/null || uname -n)
-  [[ -z $label ]] && label=$hostname_value
+  # A site that names its nodes itself may not want their hostnames in the
+  # file, so the hostname is written only where it is what the node is filed
+  # under
+  local hostname_value=""
+  if [[ -z $label ]]; then
+    hostname_value=$(hostname 2>/dev/null || uname -n)
+    label=$hostname_value
+  fi
   # What a file name can carry on any system the file is taken to
   label=${label//[^A-Za-z0-9._-]/_}
 
   [[ -d $out_dir ]] || die "[ERROR] No such directory of which path is \"$out_dir\""
+  # rpm is handed the copy of its database by path, and takes an absolute one only
+  out_dir=$(cd "$out_dir" 2>/dev/null && pwd -P) || die "[ERROR] Directory[\"$out_dir\"] can not be entered by this user"
   [[ -w $out_dir ]] || die "[ERROR] Directory[\"$out_dir\"] can not be written to"
 
   work_dir=$(mktemp -d "$out_dir/.ki-packages.XXXXXX") || die "[ERROR] Failed to make a temporary directory under \"$out_dir\""
@@ -221,16 +228,38 @@ rpm_database() {
     return 0
   fi
 
-  mkdir -p "$root/db/rpm"
-  if ! cp -R "$db_path"/. "$root/db/rpm/" 2>/dev/null; then
+  # The copy is read back and counted against the list. A database is several
+  # files, and one copied while something was installing can be a database rpm
+  # does not open or one that is a package short, which nobody would find out
+  # until the answer made from it was wrong. So it is copied again once, and
+  # left out when it still does not read back as the node
+  local listed
+  listed=$(wc -l < "$root/packages.txt")
+  local copied=""
+  local attempt
+  for attempt in 1 2; do
     rm -rf "$root/db"
-    msg "[WARN] The rpm database at \"$db_path\" can not be read by this user. Run this as root to have it in the file. The lists were written without it"
-    echo "left out: not readable at $db_path"
-    return 0
-  fi
-  rm -f "$root"/db/rpm/__db.* "$root"/db/rpm/.dbenv.lock "$root"/db/rpm/.rpm.lock
+    mkdir -p "$root/db/rpm"
+    if ! cp -R "$db_path"/. "$root/db/rpm/" 2>/dev/null; then
+      rm -rf "$root/db"
+      msg "[WARN] The rpm database at \"$db_path\" can not be read by this user. Run this as root to have it in the file. The lists were written without it"
+      echo "left out: not readable at $db_path"
+      return 0
+    fi
+    rm -f "$root"/db/rpm/__db.* "$root"/db/rpm/.dbenv.lock "$root"/db/rpm/.rpm.lock
 
-  echo "included from $db_path"
+    copied=$(rpm --dbpath "$root/db/rpm" -qa 2>/dev/null | wc -l || true)
+    # What reading it made in the copy, on a rhel 8
+    rm -f "$root"/db/rpm/__db.* "$root"/db/rpm/.dbenv.lock "$root"/db/rpm/.rpm.lock
+    if [[ $copied -eq $listed ]]; then
+      echo "included from $db_path"
+      return 0
+    fi
+  done
+
+  rm -rf "$root/db"
+  msg "[WARN] The copy of the rpm database at \"$db_path\" reads back as $copied packages where the node lists $listed. Something may be installing. Run this again once it is done. The lists were written without the database"
+  echo "left out: the copy read back as $copied of $listed packages"
 }
 
 dpkg_lists() {
@@ -302,12 +331,14 @@ write_meta() {
 format: $FORMAT_VERSION
 collected_at: "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 label: "$label"
-hostname: "$hostname_value"
 package_manager: "$kind"
 kernel_release: "$(uname -r)"
 machine: "$(uname -m)"
 database: "$db_state"
 EOF
+  if [[ -n $hostname_value ]]; then
+    echo "hostname: \"$hostname_value\"" >> "$root/meta.yml"
+  fi
 
   return 0
 }
