@@ -2344,22 +2344,48 @@ sudo ./collect-node-packages.sh --out-dir /tmp --label worker-3
 
 rhel 9.8 노드 하나(패키지 422개)의 파일은 8MB 였고, ubuntu 24.04 노드(704개)는 200KB 였습니다.
 
-받은 데이터베이스를 같은 메이저의 컨테이너에 놓으면 `check-packages.sh` 가 그 노드에서 한 것과 같은
-말을 합니다(rhel 8·9·10, ubuntu 24.04 의 컨테이너에서 두 출력이 같았습니다). 컨테이너에는 `find` 가
-있어야 하고, rhel 10 의 커널은 도는 커널을 보고 정하므로 이렇게는 묻지 못합니다.
+받은 파일은 `tools/site/check-collected-packages.sh` 에 한 번에 넘깁니다. 노드마다 같은 메이저의 컨테이너를
+띄워 파일의 데이터베이스와 `os-release` 를 제자리에 놓고 `check-packages.sh` 를 **그대로** 돌리므로, 판단은
+플레이북이 노드에서 하는 것과 같습니다(rhel 8·9·10, ubuntu 22.04·24.04 에서 노드의 출력과 한 줄도 다르지
+않았습니다). 컨테이너에는 네트워크를 주지 않습니다.
 
 [source,shell]
 ----
-tar -xzf ki-packages-worker-3-<날짜>.tar.gz
-# rhel 10 은 /var/lib/rpm 대신 /usr/lib/sysimage/rpm, ubuntu 는 db/dpkg/status 를 /var/lib/dpkg/status 에
-docker run --rm --network none \
-  -v "$PWD/scripts:/ki/scripts:ro" -v "$PWD/bundle:/ki/bundle:ro" \
-  -v "$PWD/ki-packages-worker-3/db/rpm:/var/lib/rpm" \
-  -v "$PWD/ki-packages-worker-3/os-release:/etc/os-release:ro" \
-  <노드와 같은 메이저의 이미지> \
-  /ki/scripts/all-node/linux-package/check-packages.sh --root-path /ki --packages --venv \
-  --k8s-minor-version <마이너>
+tools/site/check-collected-packages.sh --root-path /opt/k8s-installer --k8s-minor-version 1.36 \
+  ki-packages-*.tar.gz
 ----
+
+----
+NODE      OS            RESULT       PACKAGES OF THE NODE IN THE WAY, OR WHY NOT CHECKED
+worker-1  rhel 9.6      pass         -
+worker-2  rhel 9.6      refused      openssl-devel (required by kernel-devel-5.14.0-570.el9.x86_64)
+worker-3  rhel 8.6      refused      libselinux-devel (dnf remove libselinux-devel)
+gpu-1     ubuntu 22.04  not checked  the file carries no package database, and the lists alone do not answer this
+
+Node["worker-2"]:
+...
+----
+
+표 아래에는 거부된 노드가 한 말이 플레이북이 보여 주는 모양 그대로 이어집니다. 하나라도 통과가 아니면
+1 로 끝납니다.
+
+* `--root-path` 는 노드들이 받을 설치본입니다(`scripts`, `bundle`, `release.yml`). 릴리스가 선언한 패키지와
+  마이너는 거기서 읽어, 플레이북이 넘기는 것과 같은 인자로 부릅니다.
+* 컨테이너는 `docker` 로 띄웁니다. 다르면 `--runtime "sudo -n docker"` 처럼 줍니다. 이미지는 rhel 은
+  rocky 의 같은 메이저, ubuntu 는 그 릴리스의 것을 쓰고, `--image rhel9=<이미지>` 로 바꿉니다. rhel 8 의
+  이미지에는 `find` 가 없어, 그런 이미지는 `findutils` 를 넣은 `ki-check-packages:<os>` 를 한 번 만들어
+  씁니다(이때만 네트워크가 필요합니다). `find` 없이 돌리면 검사가 시험할 패키지를 하나도 못 찾고 통과시킵니다.
+* 묻지 못하는 것은 `not checked` 와 까닭으로 나옵니다: 데이터베이스가 없는 파일, 이 장비와 아키텍처가 다른
+  노드, 설치본이 받지 않는 os(rocky 의 `ID=rocky` 는 노드에서도 거부됩니다). rhel 10 의 커널은 도는 커널을
+  보고 정하므로 여기서는 묻지 않고, 노드가 돌던 커널을 적어 둡니다.
+* 답을 믿기 전에 두 가지를 확인합니다. 컨테이너 안에서 읽힌 패키지 수가 파일의 `packages.txt` 와 다르면
+  (깨진 파일, 그 이미지의 rpm 이 못 여는 데이터베이스) 검사하지 않습니다. 검사가 "넣을 수 있다"·"넣을 수
+  없다" 중 하나로 끝나지 않으면(이미지에 rpm 모듈이 있는 python 이 없는 경우 등) `refused` 가 아니라
+  `not checked` 입니다.
+* SELinux 가 enforcing 인 장비에서는 컨테이너를 `--security-opt label=disable` 로 띄웁니다. 임시 폴더와
+  설치본을 컨테이너가 읽을 수 있어야 하기 때문입니다.
+* 파일은 바깥에서 온 것이라, 풀기 전에 항목을 봅니다. 폴더 밖을 가리키는 경로나 링크가 있으면 그 파일은
+  풀지 않습니다.
 
 == 모니터링
 
