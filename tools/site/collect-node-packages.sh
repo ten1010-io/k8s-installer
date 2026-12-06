@@ -167,6 +167,7 @@ main() {
 
   local file
   file="$out_dir/$name-$(date -u +%Y%m%d).tar.gz"
+  [[ -e $file ]] && msg "[WARN] File[\"$file\"] is there from an earlier run of today and is replaced by this one"
   tar -czf "$file" -C "$work_dir" "$name" || die "[ERROR] Failed to write file[\"$file\"]"
 
   msg "[INFO] Wrote file[\"$file\"] ($(wc -l < "$root/packages.txt") packages, database $db_state)"
@@ -234,10 +235,14 @@ rpm_database() {
   # until the answer made from it was wrong. So it is copied again once, and
   # left out when it still does not read back as the node
   local listed
-  listed=$(wc -l < "$root/packages.txt")
   local copied=""
   local attempt
   for attempt in 1 2; do
+    # The lists are written again with the second copy: what changed the
+    # database under the first may have been a package going in, and a list
+    # from before it would refuse a copy that is whole
+    [[ $attempt = 2 ]] && rpm_lists "$root"
+    listed=$(wc -l < "$root/packages.txt")
     rm -rf "$root/db"
     mkdir -p "$root/db/rpm"
     if ! cp -R "$db_path"/. "$root/db/rpm/" 2>/dev/null; then
