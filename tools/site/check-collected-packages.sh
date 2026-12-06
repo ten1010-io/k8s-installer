@@ -150,6 +150,14 @@ declare -A BASE_IMAGES=(
 # What check-packages.sh runs that an image may leave out. The image of rhel 8
 # has no find, and the check then found no package to try and passed the node
 REQUIRED_COMMANDS=(bash find sort realpath mktemp grep sed)
+REQUIRED_DEB_COMMANDS=(dpkg-query dpkg-deb apt-get)
+
+# What the runtime is told about labels. Where selinux is enforcing, a
+# container may not read what is mounted into it from a temporary directory or
+# from the installer, and every node would come back unchecked. The files are
+# read and never kept, so the separation is turned off for these containers
+# rather than the files relabelled
+label_args=()
 
 runtime_cmd=()
 yq_cmd=""
@@ -181,6 +189,10 @@ main() {
   read -r -a runtime_cmd <<< "$runtime"
   "${runtime_cmd[@]}" version &>/dev/null ||
     die "[ERROR] \"$runtime version\" failed, so no container can be run. Name what runs one with --runtime"
+
+  if command -v getenforce &>/dev/null && [[ $(getenforce 2>/dev/null) = "Enforcing" ]]; then
+    label_args=(--security-opt label=disable)
+  fi
 
   read_release
 
@@ -250,10 +262,18 @@ check_file() {
     return 0
   fi
 
+  # Whatever modes the file carried, so that the tree can be read here and
+  # removed afterwards
+  chmod -R u+rwX "$dir/in" 2>/dev/null || true
+
+  # The directory is handed to the runtime as host:container, so its name is
+  # held to what collect-node-packages.sh writes: a colon in it would be read
+  # as the end of the host path
   local top
-  top=$(find "$dir/in" -mindepth 1 -maxdepth 1 -type d | head -1)
-  if [[ -z $top || ! -f $top/meta.yml || ! -f $top/os-release ]]; then
-    record "$fallback_label" "-" "not checked" "" "not a file of collect-node-packages.sh: meta.yml or os-release is missing" ""
+  top=$(find "$dir/in" -mindepth 1 -maxdepth 1 | head -1)
+  if [[ ! -d $top || ! $(basename "$top") =~ ^ki-packages-[A-Za-z0-9._-]+$ ||
+    ! -f $top/meta.yml || ! -f $top/os-release || ! -f $top/packages.txt ]]; then
+    record "$fallback_label" "-" "not checked" "" "not a file of collect-node-packages.sh: meta.yml, os-release or packages.txt is missing" ""
     return 0
   fi
 
@@ -267,14 +287,18 @@ check_file() {
   kind=$("$yq_cmd" '.package_manager // ""' "$top/meta.yml" 2>/dev/null || true)
   machine=$("$yq_cmd" '.machine // ""' "$top/meta.yml" 2>/dev/null || true)
   kernel=$("$yq_cmd" '.kernel_release // ""' "$top/meta.yml" 2>/dev/null || true)
-  # Printed in a table, and nothing else is done with it
+  # Printed in a table. Cut down to what a name or a version is made of, so
+  # that a file can not write on the terminal of whoever reads the answer
   label=${label//[^A-Za-z0-9._-]/_}
+  kernel=${kernel//[^A-Za-z0-9._+~-]/_}
   [[ -z $label ]] && label=$fallback_label
 
   local os_id
   local os_version
   os_id=$(os_release_value ID "$top/os-release")
   os_version=$(os_release_value VERSION_ID "$top/os-release")
+  os_id=${os_id//[^A-Za-z0-9._-]/_}
+  os_version=${os_version//[^A-Za-z0-9._-]/_}
   local os_label="$os_id $os_version"
 
   if [[ $format != "$FORMAT_VERSION" ]]; then
@@ -338,27 +362,49 @@ check_file() {
 
   msg "[INFO] Checking node[\"$label\"] ($os_label) in image[\"$image\"]"
 
+  local run_args=(run --rm --network none "${label_args[@]}"
+    -v "$ki_root_path/scripts:/ki/scripts:ro" -v "$ki_root_path/bundle:/ki/bundle:ro"
+    -v "$top/os-release:/etc/os-release:ro" "${db_mounts[@]}" "$image")
+
+  # The container has to hold the node of the file before what it says of it
+  # is worth anything. A database the rpm of the image does not open reads as
+  # a node with nothing on it, and the check would answer for that node. So
+  # the packages are counted in the container the way the file counted them
+  local count_command="rpm -qa | wc -l"
+  [[ $kind = "dpkg" ]] && count_command="dpkg-query -W -f '\${Package}\n' | wc -l"
+  local listed
+  local held
+  listed=$(wc -l < "$top/packages.txt")
+  listed=${listed//[^0-9]/}
+  held=$("${runtime_cmd[@]}" "${run_args[@]}" sh -c "$count_command" 2>/dev/null | tr -d '[:space:]' || true)
+  if [[ ! $held =~ ^[0-9]+$ || $held -ne $listed ]]; then
+    record "$label" "$os_label" "not checked" "" "the database of the file reads as ${held:-no} packages in image[\"$image\"] where the node listed $listed. The file is damaged, or the image can not read a database of this node" ""
+    return 0
+  fi
+
   local output
   local rc=0
-  output=$("${runtime_cmd[@]}" run --rm --network none \
-    -v "$ki_root_path/scripts:/ki/scripts:ro" -v "$ki_root_path/bundle:/ki/bundle:ro" \
-    -v "$top/os-release:/etc/os-release:ro" "${db_mounts[@]}" \
-    "$image" /ki/scripts/all-node/linux-package/check-packages.sh "${check_args[@]}" 2> "$dir/stderr") || rc=$?
+  output=$("${runtime_cmd[@]}" "${run_args[@]}" \
+    /ki/scripts/all-node/linux-package/check-packages.sh "${check_args[@]}" 2> "$dir/stderr") || rc=$?
 
   local note=""
   [[ $os_dir = "rhel10" ]] && note="The kernel is not asked here. The node ran $kernel, and the check on the node tries the kernel"
 
-  case $rc in
-    0)
-      record "$label" "$os_label" "pass" "" "$note" ""
-      ;;
-    1)
-      record "$label" "$os_label" "refused" "$(blockers_of "$output")" "$note" "$output"
-      ;;
-    *)
-      record "$label" "$os_label" "not checked" "" "the check ended with $rc: $(tail -1 "$dir/stderr" 2>/dev/null)" "$output"
-      ;;
-  esac
+  # An answer is one of the two sentences check-packages.sh ends on. It ends
+  # with 1 as well when it could not ask at all - no python with the rpm
+  # module in the image, an os it does not take - and that is not a node
+  # refused: it is a node nobody looked at
+  if [[ $rc = 0 && $output = *"The packages of the bundle can go onto this node"* ]]; then
+    record "$label" "$os_label" "pass" "" "$note" ""
+  elif [[ $rc = 1 && $output = *"The packages of the bundle can not go onto this node"* ]]; then
+    record "$label" "$os_label" "refused" "$(blockers_of "$output")" "$note" "$output"
+  else
+    local said
+    said=$(grep -v '^[[:space:]]*$' "$dir/stderr" 2>/dev/null | tail -1 || true)
+    [[ -z $said ]] && said=$(head -1 <<< "$output")
+    said=${said//[^[:print:]]/}
+    record "$label" "$os_label" "not checked" "" "the check ended with $rc and no answer: $said" "$output"
+  fi
 
   return 0
 }
@@ -437,18 +483,18 @@ image_of() {
   local image
   if [[ -n ${given_images[$os_dir]+x} ]]; then
     image=${given_images[$os_dir]}
-    if ! image_has_commands "$image"; then
-      image_problem="image[\"$image\"] given for $os_dir could not be run or lacks one of: ${REQUIRED_COMMANDS[*]}"
+    if ! image_has_commands "$image" "$os_dir"; then
+      image_problem="image[\"$image\"] given for $os_dir could not be run or lacks what the check runs: $(required_of "$os_dir")"
       return 1
     fi
   else
     image=${BASE_IMAGES[$os_dir]}
-    if ! image_has_commands "$image"; then
+    if ! image_has_commands "$image" "$os_dir"; then
       local built="$BUILT_IMAGE_REPOSITORY:$os_dir"
-      if ! image_has_commands "$built"; then
+      if ! image_has_commands "$built" "$os_dir"; then
         msg "[INFO] image[\"$image\"] lacks what the check runs. Building image[\"$built\"] from it with findutils"
-        if ! build_image "$image" "$built" || ! image_has_commands "$built"; then
-          image_problem="image[\"$image\"] lacks one of: ${REQUIRED_COMMANDS[*]}, and an image with them could not be built. Give one with --image $os_dir=image"
+        if ! build_image "$image" "$built" || ! image_has_commands "$built" "$os_dir"; then
+          image_problem="image[\"$image\"] lacks what the check runs ($(required_of "$os_dir")), and an image with it could not be built. Give one with --image $os_dir=image"
           return 1
         fi
       fi
@@ -462,11 +508,34 @@ image_of() {
   return 0
 }
 
+# What an image of an os has to hold, as a person reads it
+required_of() {
+  local os_dir=$1
+
+  if [[ $os_dir = rhel* ]]; then
+    echo "${REQUIRED_COMMANDS[*]} rpm, and a python with the rpm module"
+  else
+    echo "${REQUIRED_COMMANDS[*]} ${REQUIRED_DEB_COMMANDS[*]}"
+  fi
+}
+
+# Whether an image holds what check-packages.sh runs on a node of the os: the
+# commands, and for a rhel the python the plan is made with, looked for where
+# rpm-common.sh looks for it
 image_has_commands() {
   local image=$1
+  local os_dir=$2
 
-  "${runtime_cmd[@]}" run --rm --network none "$image" \
-    sh -c 'for c in "$@"; do command -v "$c" >/dev/null || exit 1; done' sh "${REQUIRED_COMMANDS[@]}" &>/dev/null
+  local commands=("${REQUIRED_COMMANDS[@]}")
+  local probe='for c in "$@"; do command -v "$c" >/dev/null || exit 1; done'
+  if [[ $os_dir = rhel* ]]; then
+    commands+=(rpm)
+    probe+='; for p in /usr/libexec/platform-python /usr/bin/python3; do [ -x "$p" ] && "$p" -c "import rpm" 2>/dev/null && exit 0; done; exit 1'
+  else
+    commands+=("${REQUIRED_DEB_COMMANDS[@]}")
+  fi
+
+  "${runtime_cmd[@]}" run --rm --network none "${label_args[@]}" "$image" sh -c "$probe" sh "${commands[@]}" &>/dev/null
 }
 
 build_image() {
