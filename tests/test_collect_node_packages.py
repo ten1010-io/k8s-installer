@@ -97,3 +97,22 @@ def test_a_directory_that_is_not_there_is_refused(tmp_path):
 
     assert result.returncode != 0
     assert "No such directory" in result.stderr
+
+
+def test_the_hostname_is_written_only_where_the_node_is_filed_under_it(tmp_path):
+    _, _, labelled = collect(tmp_path, "--label", "node-1")
+    assert "hostname" not in yaml.safe_load(labelled["ki-packages-node-1/meta.yml"])
+
+    path, _, plain = collect(tmp_path)
+    meta = yaml.safe_load(next(v for k, v in plain.items() if k.endswith("/meta.yml")))
+    assert meta["hostname"] and path.name.startswith(f"ki-packages-{meta['label']}-")
+
+
+def test_a_relative_directory_is_answered_with_the_whole_path(tmp_path):
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--out-dir", ".", "--label", "node-1"],
+        capture_output=True, text=True, check=False, cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()).is_absolute()
+    assert Path(result.stdout.strip()).parent == tmp_path.resolve()
