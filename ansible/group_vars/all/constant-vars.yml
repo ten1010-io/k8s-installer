@@ -18,6 +18,13 @@ ki_opt_scripts_path: "{{ ki_opt_root_path }}/scripts"
 ki_opt_bundle_path: "{{ ki_opt_root_path }}/bundle"
 # Don't modify ki_opt_venv_path. since it is hardcoded in setup.sh, setup-venv.sh
 ki_opt_venv_path: "{{ ki_opt_root_path }}/venv"
+# Whether the venv of a node holds what the scripts call from it and the python
+# ansible runs its modules with: the same programs and modules setup-venv.sh
+# looks for (keep_existing_venv): change both together. Run with raw, so it needs no python itself
+ki_venv_complete_cmd: >-
+  sudo test -e {{ ki_opt_venv_path }}/bin/activate -a -x {{ ki_opt_venv_path }}/bin/python3
+  -a -x {{ ki_opt_venv_path }}/bin/jinja2 -a -x {{ ki_opt_venv_path }}/bin/ansible-playbook
+  && sudo {{ ki_opt_venv_path }}/bin/python3 -c "import netifaces, yaml, jmespath, pydantic"
 # Holds nothing but the release version. Written as the last step of
 # setup-k8s-installer.yml, so its presence means the node holds a complete
 # deployment of that release, and a node that failed half way through has no file
