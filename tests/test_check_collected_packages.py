@@ -31,7 +31,8 @@ SCRIPT = REPO / "tools" / "site" / "check-collected-packages.sh"
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("bash") is None, reason="needs a bash")
 
-YQ_STUB = """#!/usr/bin/env python3
+# Run by the python the tests run on, which is the one that has yaml
+YQ_STUB = f"#!{sys.executable}\n" + """\
 import sys
 import yaml
 expression, path = sys.argv[1], sys.argv[2]
@@ -45,12 +46,23 @@ else:
     print("" if value is None else value)
 """
 
-# Answers "version", the probe of an image, and the check itself: by the label
-# directory mounted, so that each node of a test gets the answer it was given
+# Answers "version", the count of the packages a container reads, the probe of
+# an image, and the check itself: by the label directory mounted, so that each
+# node of a test gets the answer it was given
 RUNTIME_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
 [[ $1 = version ]] && exit 0
+if [[ " $* " = *"| wc -l"* ]]; then
+  echo "${STUB_COUNT:-1}"
+  exit 0
+fi
 [[ " $* " = *" sh -c "* ]] && exit "${STUB_PROBE_RC:-0}"
+for label in $STUB_DIED; do
+  if [[ " $* " = *"/ki-packages-$label/"* ]]; then
+    echo "[ERROR] No python with the rpm module on this node" >&2
+    exit 1
+  fi
+done
 for label in $STUB_REFUSED; do
   if [[ " $* " = *"/ki-packages-$label/"* ]]; then
     cat "$STUB_REFUSAL"
@@ -123,10 +135,11 @@ def collected(directory, label, os_id="rhel", version="9.6", kind="rpm", machine
     return path
 
 
-def check(site, *args, refused="", probe_rc=0):
+def check(site, *args, refused="", died="", probe_rc=0, count=1):
     log = site / "runtime.log"
     env = dict(os.environ, STUB_LOG=str(log), STUB_REFUSED=refused,
-               STUB_REFUSAL=str(site / "refusal"), STUB_PROBE_RC=str(probe_rc), TMPDIR=str(site))
+               STUB_REFUSAL=str(site / "refusal"), STUB_PROBE_RC=str(probe_rc), STUB_DIED=died,
+               STUB_COUNT=str(count), TMPDIR=str(site))
     result = subprocess.run(
         ["bash", str(SCRIPT), "--root-path", str(site / "root"), "--runtime", str(site / "runtime"),
          *map(str, args)],
@@ -247,8 +260,55 @@ def test_an_image_that_lacks_what_the_check_runs_is_not_used(site):
     result, calls = check(site, "--image", "rhel9=some/image:1", collected(site, "w1"), probe_rc=1)
 
     assert result.returncode == 1
-    assert "some/image:1" in rows(result)["w1"] and "lacks one of" in rows(result)["w1"]
+    assert "some/image:1" in rows(result)["w1"] and "lacks what the check runs" in rows(result)["w1"]
     assert not checks(calls)
+
+
+def test_an_image_is_asked_for_what_the_check_of_its_os_runs(site):
+    _, calls = check(site, collected(site, "w1"), collected(site, "u1", "ubuntu", "24.04", "dpkg"))
+
+    probes = [c for c in calls if " sh -c for c in " in c]
+    assert "import rpm" in probes[0] and probes[0].endswith(" rpm")
+    assert probes[1].endswith(" dpkg-query dpkg-deb apt-get")
+
+
+def test_a_check_that_ended_without_an_answer_is_not_a_refusal(site):
+    result, _ = check(site, collected(site, "w1"), died="w1")
+
+    assert result.returncode == 1
+    row = rows(result)["w1"]
+    assert " not checked " in row and " refused " not in row
+    assert "No python with the rpm module" in row
+
+
+def test_a_database_the_container_reads_short_is_not_checked(site):
+    result, calls = check(site, collected(site, "w1"), count=0)
+
+    assert result.returncode == 1
+    row = rows(result)["w1"]
+    assert " not checked " in row and "reads as 0 packages" in row and "listed 1" in row
+    assert not checks(calls)
+
+
+def test_a_directory_named_otherwise_than_the_collector_names_it_is_not_mounted(site):
+    path = site / "odd.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        for name in ("a:b/meta.yml", "a:b/os-release", "a:b/packages.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+
+    result, calls = check(site, path)
+
+    assert result.returncode == 1
+    assert "not a file of collect-node-packages.sh" in rows(result)["odd.tar.gz"]
+    assert not [c for c in calls if c.startswith("run ")]
+
+
+def test_what_a_file_says_of_itself_is_cut_down_before_it_is_printed(site):
+    result, _ = check(site, collected(site, "w1", version="9.6[31m"))
+
+    assert "" not in result.stdout
 
 
 def test_a_minor_the_release_does_not_carry_is_refused_before_anything_runs(site):
