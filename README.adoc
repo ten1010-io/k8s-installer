@@ -2298,6 +2298,63 @@ cp 노드의 시계가 유일한 시간이고, 그때는 이 값과 무관합니
 ansible-playbook -i inventory.yml playbooks/check-node-state.yml
 ----
 
+=== 설치본을 가져가기 전에 노드의 패키지를 받아 두기
+
+번들의 패키지가 노드에 들어가는지는 플레이북이 노드를 바꾸기 전에 묻습니다. 그러나 그 질문은 설치본이
+노드에 풀린 뒤에야 할 수 있습니다. 포맷할 수 없는 노드에 무엇이 깔려 있는지를 **방문 전에** 알려면
+`tools/site/collect-node-packages.sh` 하나만 사이트에 보내 노드마다 돌리게 합니다. 설치본도 python 도
+네트워크도 필요 없고, 노드를 읽기만 하며, 파일 하나를 씁니다.
+
+[source,shell]
+----
+sudo ./collect-node-packages.sh --out-dir /tmp --label worker-3
+# /tmp/ki-packages-worker-3-<날짜>.tar.gz
+----
+
+[cols="1,3"]
+|===
+|파일 |내용
+
+|`meta.yml`, `os-release`
+|만든 시각, 도는 커널(`uname -r`), 아키텍처, `/etc/os-release` 그대로
+
+|`packages.txt`
+|사람이 읽는 목록. rpm 은 `이름-버전-릴리스.아키텍처`, dpkg 는 `이름 버전 아키텍처`
+
+|`packages.tsv`
+|같은 패키지에 epoch 와 소스 패키지를 더한 것
+
+|`db/`
+|패키지 데이터베이스 그대로. rhel 은 rpm 데이터베이스(8·9 는 `/var/lib/rpm`, 10 은
+`/usr/lib/sysimage/rpm`), ubuntu 는 `/var/lib/dpkg/status` 와 `arch`
+
+|`extra.txt`
+|버전을 묶어 둔 패키지, 올라와 있는 커널 모듈
+|===
+
+이름과 버전만으로는 답이 나오지 않아서 데이터베이스를 담습니다. 들어가는지를 정하는 것은 패키지가 어느
+소스에서 나왔는지, 노드의 패키지가 무엇을 한 버전에 묶고 있는지, 그리고 rpm·apt 가 노드가 가진 것 전부를
+놓고 해 보는 시험이기 때문입니다. 데이터베이스에는 패키지가 가진 파일의 이름과 설치 시각이 들어 있고,
+파일의 내용은 들어 있지 않습니다. 데이터베이스를 내보낼 수 없는 사이트는 `--no-db` 로 목록만 씁니다.
+rhel 의 데이터베이스는 root 만 읽으므로 `sudo` 없이 돌리면 목록만 쓰고 그렇게 말합니다.
+
+받은 데이터베이스를 같은 메이저의 컨테이너에 놓으면 `check-packages.sh` 가 그 노드에서 한 것과 같은
+말을 합니다(rhel 8·9·10, ubuntu 24.04 의 컨테이너에서 두 출력이 같았습니다). 컨테이너에는 `find` 가
+있어야 하고, rhel 10 의 커널은 도는 커널을 보고 정하므로 이렇게는 묻지 못합니다.
+
+[source,shell]
+----
+tar -xzf ki-packages-worker-3-<날짜>.tar.gz
+# rhel 10 은 /var/lib/rpm 대신 /usr/lib/sysimage/rpm, ubuntu 는 db/dpkg/status 를 /var/lib/dpkg/status 에
+docker run --rm --network none \
+  -v "$PWD/scripts:/ki/scripts:ro" -v "$PWD/bundle:/ki/bundle:ro" \
+  -v "$PWD/ki-packages-worker-3/db/rpm:/var/lib/rpm" \
+  -v "$PWD/ki-packages-worker-3/os-release:/etc/os-release:ro" \
+  <노드와 같은 메이저의 이미지> \
+  /ki/scripts/all-node/linux-package/check-packages.sh --root-path /ki --packages --venv \
+  --k8s-minor-version <마이너>
+----
+
 == 모니터링
 
 설치본이 내보내는 것을 사이트의 수집기에 물리는 방법입니다. 수집기 자체는 깔지 않습니다 —
