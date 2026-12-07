@@ -306,25 +306,6 @@ ubuntu2604_replace_time_daemons() {
   return 0
 }
 
-# Every package of the node that provides time-daemon other than chrony, one per
-# line. Read from what is installed rather than named, since anything that
-# provides it conflicts with chrony the same way
-ubuntu2604_time_daemons_to_replace() {
-  # "time-daemon" among "foo, time-daemon (= 1)", with commas put around the
-  # field. In a variable, since bash reads a parenthesis written in place as
-  # its own
-  local provides_re=',[[:space:]]*time-daemon[[:space:]]*[,(]'
-  local status
-  local name
-  local provides
-  while IFS=$'\t' read -r status name provides; do
-    [[ $status = ii* && $name != "chrony" ]] || continue
-    [[ ,$provides, =~ $provides_re ]] && echo "$name"
-  done < <(dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Provides}\n' 2>/dev/null || true)
-
-  return 0
-}
-
 rhel8_install() {
   rhel_install rhel8
 }
@@ -652,8 +633,8 @@ setup_deb_plan_args() {
 ubuntu_require_installable() {
   local os_dir=$1
 
-  local removed=("${UBUNTU_REMOVED_PACKAGES[@]}")
-  [[ $os_dir = "ubuntu26.04" ]] && mapfile -t removed < <(ubuntu2604_time_daemons_to_replace)
+  local removed=()
+  mapfile -t removed < <(ubuntu_removed_packages "$os_dir")
 
   local files=()
   mapfile -t files < <(ubuntu_deb_files "$os_dir")

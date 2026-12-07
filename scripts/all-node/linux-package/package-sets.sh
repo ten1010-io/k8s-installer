@@ -33,6 +33,40 @@ UBUNTU_DEB_DIRS=(nfs-common systemd dbus pigz slirp containerd iptables ebtables
 # from 24.04 or given it by hand, ntpsec, openntpd. 26.04 has no ntp package
 UBUNTU2604_DEB_DIRS=(nfs-common systemd chrony dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
 
+# What the install of the ubuntu named takes off the node before it lays the
+# bundle down, one per line. 26.04 swaps them for the chrony of the bundle in
+# one apt transaction (ubuntu2604_replace_time_daemons of install-packages.sh)
+ubuntu_removed_packages() {
+  local os_dir=$1
+
+  if [[ $os_dir = "ubuntu26.04" ]]; then
+    ubuntu2604_time_daemons_to_replace
+  else
+    printf '%s\n' "${UBUNTU_REMOVED_PACKAGES[@]}"
+  fi
+
+  return 0
+}
+
+# Every package of the node that provides time-daemon other than chrony, one per
+# line. Read from what is installed rather than named, since anything that
+# provides it conflicts with chrony the same way
+ubuntu2604_time_daemons_to_replace() {
+  # "time-daemon" among "foo, time-daemon (= 1)", with commas put around the
+  # field. In a variable, since bash reads a parenthesis written in place as
+  # its own
+  local provides_re=',[[:space:]]*time-daemon[[:space:]]*[,(]'
+  local status
+  local name
+  local provides
+  while IFS=$'\t' read -r status name provides; do
+    [[ $status = ii* && $name != "chrony" ]] || continue
+    [[ ,$provides, =~ $provides_re ]] && echo "$name"
+  done < <(dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Provides}\n' 2>/dev/null || true)
+
+  return 0
+}
+
 # The directories of the ubuntu named, one per line, in the order they are
 # installed
 ubuntu_deb_dirs() {

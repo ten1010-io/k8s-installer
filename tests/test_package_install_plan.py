@@ -675,6 +675,49 @@ def test_the_venv_directories_of_an_ubuntu(host, os_dir, venv, dirs):
     assert result.stdout.split() == dirs
 
 
+# What the install of 26.04 swaps for the chrony of the bundle, which
+# check-packages.sh assumes gone the same way: dpkg-query lists every package
+# with what it provides
+DPKG_QUERY_PROVIDES_STUB = """#!/usr/bin/env bash
+cat "$STUB_STATUS"
+"""
+
+
+def test_the_time_daemons_26_04_replaces_are_every_other_provider_of_time_daemon(host):
+    (host.bin / "dpkg-query").write_text(DPKG_QUERY_PROVIDES_STUB)
+    host.status.write_text(
+        "ii \tchrony\ttime-daemon\n"
+        "ii \tsystemd-timesyncd\ttime-daemon\n"
+        "ii \tntpsec\tntp, time-daemon (= 1.2)\n"
+        "rc \topenntpd\ttime-daemon\n"
+        "ii \tlibtime-daemon-perl\t\n"
+        "ii \tsystemd\tsystemd-sysusers, time-daemonize\n")
+
+    result = host.run("package-sets.sh", "ubuntu_removed_packages ubuntu26.04")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["systemd-timesyncd", "ntpsec"]
+
+
+@pytest.mark.parametrize("os_dir", ["ubuntu22.04", "ubuntu24.04"])
+def test_what_an_older_ubuntu_removes_is_named(host, os_dir):
+    result = host.run("package-sets.sh", f"ubuntu_removed_packages {os_dir}")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["ntp", "chrony"]
+
+
+def test_only_26_04_carries_a_chrony_directory_after_systemd(host):
+    older = host.run("package-sets.sh", "ubuntu_deb_dirs ubuntu24.04")
+    newer = host.run("package-sets.sh", "ubuntu_deb_dirs ubuntu26.04")
+
+    assert older.returncode == 0 and newer.returncode == 0
+    assert "chrony" not in older.stdout.split()
+    dirs = newer.stdout.split()
+    assert dirs.index("chrony") == dirs.index("systemd") + 1
+    assert [d for d in dirs if d != "chrony"] == older.stdout.split()
+
+
 def test_libibverbs_is_a_directory_only_where_the_node_does_not_hold_it(host):
     (host.bin / "rpm").write_text(RPM_HOLDS_STUB)
 
