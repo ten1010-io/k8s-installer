@@ -511,8 +511,11 @@ ubuntu_check() {
   [[ ${#files[@]} -gt 0 ]] || return 0
 
   # As install-packages.sh plans them (setup_deb_plan_args), on the node as it
-  # is once the time services it removes are gone
-  # 26.04 does not plan its systemd directory as a principal one
+  # is once the time services it removes are gone, and tried in the order it
+  # lays them down (ubuntu_deb_install_order). 26.04 does not plan its systemd
+  # directory as a principal one, and lays the chrony of the bundle down first
+  # where it swaps another time-daemon for it. The install plans that chrony on
+  # its own before the rest, where this plans it with the rest
   deb_principal_dirs=()
   [[ $os_dir != "ubuntu26.04" ]] && deb_principal_dirs+=("$base/systemd")
   [[ -n $k8s_dir ]] && deb_principal_dirs+=("$k8s_dir")
@@ -523,8 +526,10 @@ ubuntu_check() {
   deb_assume_absent=()
   note_plan_blockers "$plan"
 
+  local planned=()
+  mapfile -t planned < <(deb_plan_installs <<< "$plan")
   local installs=()
-  mapfile -t installs < <(deb_plan_installs <<< "$plan")
+  mapfile -t installs < <(ubuntu_deb_install_order "$os_dir" "${removed[@]}" -- "${planned[@]}")
   local together=()
   mapfile -t together < <(union_by_name "${venv_installs[@]}" -- "${installs[@]}")
 

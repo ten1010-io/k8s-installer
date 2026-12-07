@@ -73,11 +73,9 @@ ubuntu_deb_dirs() {
   local os_dir=$1
 
   if [[ $os_dir = "ubuntu26.04" ]]; then
-    printf '%s
-' "${UBUNTU2604_DEB_DIRS[@]}"
+    printf '%s\n' "${UBUNTU2604_DEB_DIRS[@]}"
   else
-    printf '%s
-' "${UBUNTU_DEB_DIRS[@]}"
+    printf '%s\n' "${UBUNTU_DEB_DIRS[@]}"
   fi
 
   return 0
@@ -156,4 +154,45 @@ deb_is_installed() {
   local name=$1
 
   dpkg-query -W -f='${db:Status-Abbrev}\n' "$name" 2>/dev/null | grep -q '^ii'
+}
+
+# The deb files given, one per line, in the order the install of the ubuntu
+# named lays them down, which is the order apt is asked of them in turn
+# (deb_test_in_turn). That is the order given, but for a 26.04 node holding a
+# time-daemon other than chrony: the install swaps those for the chrony of the
+# bundle in one transaction before any other directory goes in
+# (ubuntu2604_replace_time_daemons of install-packages.sh). Asked of the
+# removals without that chrony, apt keeps "chrony | time-daemon" of
+# ubuntu-minimal only by removing ubuntu-minimal, and the node would be refused
+# for what the install never does.
+#
+#   ubuntu_deb_install_order <os dir> <removed name>... -- <deb files>
+ubuntu_deb_install_order() {
+  local os_dir=$1
+  shift
+  local removed=()
+  while [[ $# -gt 0 && $1 != "--" ]]; do
+    removed+=("$1")
+    shift
+  done
+  shift
+
+  if [[ $os_dir != "ubuntu26.04" || ${#removed[@]} = 0 ]]; then
+    [[ $# -gt 0 ]] && printf '%s\n' "$@"
+    return 0
+  fi
+
+  local file
+  for file in "$@"; do
+    if [[ $(basename "$(dirname "$file")") = "chrony" ]]; then
+      echo "$file"
+    fi
+  done
+  for file in "$@"; do
+    if [[ $(basename "$(dirname "$file")") != "chrony" ]]; then
+      echo "$file"
+    fi
+  done
+
+  return 0
 }

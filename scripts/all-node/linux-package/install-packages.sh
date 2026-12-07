@@ -636,8 +636,10 @@ ubuntu_require_installable() {
   local removed=()
   mapfile -t removed < <(ubuntu_removed_packages "$os_dir")
 
+  local all=()
+  mapfile -t all < <(ubuntu_deb_files "$os_dir")
   local files=()
-  mapfile -t files < <(ubuntu_deb_files "$os_dir")
+  mapfile -t files < <(ubuntu_deb_install_order "$os_dir" "${removed[@]}" -- "${all[@]}")
 
   deb_require_installable "${removed[@]}" -- "${files[@]}"
 

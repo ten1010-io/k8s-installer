@@ -718,6 +718,31 @@ def test_only_26_04_carries_a_chrony_directory_after_systemd(host):
     assert [d for d in dirs if d != "chrony"] == older.stdout.split()
 
 
+FILES_26_04 = ["b/nfs-common/a.deb", "b/systemd/s.deb", "b/systemd/t.deb", "b/chrony/c.deb", "b/dbus/d.deb"]
+
+
+@pytest.mark.parametrize("os_dir, removed, order", [
+    # A node to swap a time-daemon on lays the chrony down before anything else
+    ("ubuntu26.04", ["systemd-timesyncd"], ["b/chrony/c.deb", "b/nfs-common/a.deb", "b/systemd/s.deb",
+                                            "b/systemd/t.deb", "b/dbus/d.deb"]),
+    # One that holds chrony only lays it down after systemd, as listed
+    ("ubuntu26.04", [], FILES_26_04),
+    ("ubuntu24.04", ["ntp", "chrony"], FILES_26_04),
+])
+def test_debs_are_tried_in_the_order_the_install_lays_them_down(host, os_dir, removed, order):
+    result = host.run("package-sets.sh", f"ubuntu_deb_install_order {os_dir} {' '.join(removed)} -- {' '.join(FILES_26_04)}")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == order
+
+
+def test_nothing_is_ordered_when_nothing_goes_in(host):
+    result = host.run("package-sets.sh", "ubuntu_deb_install_order ubuntu26.04 systemd-timesyncd --")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+
+
 def test_libibverbs_is_a_directory_only_where_the_node_does_not_hold_it(host):
     (host.bin / "rpm").write_text(RPM_HOLDS_STUB)
 
