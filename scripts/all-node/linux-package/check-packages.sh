@@ -515,10 +515,10 @@ ubuntu_check() {
   # lays them down (ubuntu_deb_install_order). 26.04 does not plan its systemd
   # directory as a principal one, and lays the chrony of the bundle down first
   # where it swaps another time-daemon for it. The install plans that chrony on
-  # its own before the rest, where this plans it with the rest. The order is
-  # taken of the debs of the venv too: they go in ahead of the install, but the
-  # removals are tried from the first directory on, and apt would remove
-  # ubuntu-minimal at the first directory of python as it does at nfs-common
+  # its own before the rest, where this plans it with the rest. The debs of the
+  # venv are ordered with the rest: setup-venv.sh lays them down before the
+  # swap, but here the removals are tried from the first directory on, and
+  # without the chrony ahead apt would remove ubuntu-minimal at python3.14
   deb_principal_dirs=()
   [[ $os_dir != "ubuntu26.04" ]] && deb_principal_dirs+=("$base/systemd")
   [[ -n $k8s_dir ]] && deb_principal_dirs+=("$k8s_dir")
