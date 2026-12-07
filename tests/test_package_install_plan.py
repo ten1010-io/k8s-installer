@@ -736,6 +736,27 @@ def test_debs_are_tried_in_the_order_the_install_lays_them_down(host, os_dir, re
     assert result.stdout.split() == order
 
 
+def test_the_chrony_goes_ahead_of_the_debs_of_the_venv_too(host):
+    # check-packages.sh tries the debs of the venv ahead of the rest with the
+    # removals from the first directory on: apt removes ubuntu-minimal at
+    # python3.14 when the chrony comes after it
+    files = ["b/python3.14/p.deb", "b/python3.14-venv/v.deb", "b/nfs-common/a.deb", "b/chrony/c.deb"]
+    result = host.run("package-sets.sh", f"ubuntu_deb_install_order ubuntu26.04 systemd-timesyncd -- {' '.join(files)}")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["b/chrony/c.deb"] + files[:3]
+
+
+def test_check_packages_orders_the_debs_of_the_venv_with_the_rest():
+    text = (LIB / "check-packages.sh").read_text(encoding="utf-8")
+    body = text[text.index("\nubuntu_check() {"):]
+    body = body[:body.index("\n}\n")]
+
+    assert re.search(r'union_by_name "\$\{venv_installs\[@\]\}" -- "\$\{planned\[@\]\}"', body)
+    assert re.search(r'together < <\(ubuntu_deb_install_order "\$os_dir" "\$\{removed\[@\]\}" -- "\$\{union\[@\]\}"\)',
+                     body)
+
+
 def test_nothing_is_ordered_when_nothing_goes_in(host):
     result = host.run("package-sets.sh", "ubuntu_deb_install_order ubuntu26.04 systemd-timesyncd --")
 
