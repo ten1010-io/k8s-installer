@@ -3950,7 +3950,7 @@ containerd 를 그대로 둔 릴리스의 `--update` 는 전부 여기서 멈춥
 
 === rhel 과 우분투의 closure 는 지원 하한에서 뽑습니다
 
-`bundle/linux-packages` 의 `rhel8`, `rhel9`, `rhel10`, `ubuntu22.04`, `ubuntu24.04` 는 전부
+`bundle/linux-packages` 의 `rhel8`, `rhel9`, `rhel10`, `ubuntu22.04`, `ubuntu24.04`, `ubuntu26.04` 는 전부
 `tools/build-bundle-packages.sh` 가 채웁니다. 디렉토리 하나가 대표 패키지 하나와 **그 기계에 없는
 의존성**이고, 패키지 관리자가 그 기계에 깔린 것을 기준으로 답하므로 어느 기계에서 돌리느냐가 곧
 번들이 무엇을 드는지입니다. **지원하는 가장 낮은 릴리스**에서 돌립니다 — rhel 은 하한 마이너(8.0,
@@ -4132,7 +4132,7 @@ python 패키지는 python 마다 한 벌이고, rhel 9 의 3.12 와 10 의 3.12
 ==== 우분투는 GA 이미지가 하한입니다
 
 우분투 디렉토리는 2026-10-06 까지 손으로 채웠고 절차가 어디에도 없었습니다. 위의 드리프트 표가
-그 결과입니다. 같은 도구가 `--os ubuntu22.04` / `ubuntu24.04` 로 채웁니다.
+그 결과입니다. 같은 도구가 `--os ubuntu22.04` / `ubuntu24.04` / `ubuntu26.04` 로 채웁니다.
 
 하한은 포인트 릴리스가 없는 GA 입니다. `get-os-info.sh` 가 `VERSION` 에 포인트가 없으면 minor 0
 으로 읽어 설치기가 받아들이므로, GA 미디어로 깔고 한 번도 업데이트하지 않은 노드가 지원 범위 안에
@@ -4143,7 +4143,8 @@ GA 기계는 필요 없습니다. apt 는 `-o Dir::State::status=` 로 받은 dp
 풀므로, `--root` 디렉토리에 GA 의 `var/lib/dpkg/status` 와 `etc/os-release` 만 있으면 같은
 코드네임의 아무 기계에서나 됩니다. 그 둘은
 `cloud-images.ubuntu.com/releases/<codename>/release-<GA 시리얼>/` 의 `-root.tar.xz` 에 들어
-있습니다 (22.04 는 `jammy/release-20220420`, 24.04 는 `noble/release-20240423`; 경로에 `./` 가
+있습니다 (22.04 는 `jammy/release-20220420`, 24.04 는 `noble/release-20240423`, 26.04 는
+`resolute/release-20260421`; 경로에 `./` 가
 없으니 `--wildcards '*var/lib/dpkg/status'` 로 꺼내고, `etc/os-release` 는 링크라
 `usr/lib/os-release` 를 복사). GA AMI (`ami-063454de5fe8eba79`, `ami-0e6f2b2fa0ca704d0`) 는
 deprecated 지만 ID 로는 아직 뜨는데, 그 status 는 root tarball 보다 패키지가 스물몇 개 많습니다
@@ -4158,11 +4159,13 @@ apt 라서 rhel 쪽 함정 넷 중 둘만 남습니다. **버전**은 `apt-cache
 충돌하는 대표는 그것을 빼는 계획이 되는데 노드의 dpkg 는 그런 일을 하지 않으므로 거부합니다.
 `--no-install-recommends` 가 `install_weak_deps=False` 자리입니다.
 
-디렉토리 목록은 두 우분투가 같습니다 (`install-packages.sh` 의 `ubuntu_install_debs`). GA 가
+디렉토리 목록은 22.04 와 24.04 가 같고, 26.04 는 `systemd` 뒤에 `chrony` 하나가 더 있습니다
+(`install-packages.sh` 의 `ubuntu_deb_dirs`; 아래 26.04 절). GA 가
 이미 최신으로 들고 있는 대표는 디렉토리가 아예 없고 (24.04 의 `iptables`, `ethtool`) 노드
 스크립트가 그것을 건너뜁니다 — `dpkg -R -i` 는 deb 없는 디렉토리를 에러로 봅니다. python
 디렉토리는 `setup-venv.sh` 가 까는 순서대로 (22.04: `python3.10`, `python3`,
-`python3-distutils`, `python3.10-venv`; 24.04: `python3.12`, `python3.12-venv`) 본 그룹과 따로,
+`python3-distutils`, `python3.10-venv`; 24.04: `python3.12`, `python3.12-venv`; 26.04: `python3.14`,
+`python3.14-venv`) 본 그룹과 따로,
 제 그룹으로 풉니다. 손으로 채우던 시절의 `libltdl7` (docker 29 는 더 이상 안
 원함), `rsync` (아무도 안 씀), 22.04 `systemd` 안의 `libudev-dev` 는 사라졌습니다. 24.04 의
 `systemd-dev` 는 apt 가 systemd 를 올리며 같이 올리는 것이라 남습니다.
@@ -4188,6 +4191,89 @@ scratch 가 비면 glob 이 쓴 그대로 남아 그 검사가 실패하고, 루
 대입문이 `set -e` 에 걸립니다. 없는 것은 건너뛰게 했고, 그 뒤는 원래대로 이름으로 받는 쪽이 그 패키지를
 받습니다. 같은 두 기준(DGX 박스, 그 뒤에 GA)으로 뽑은 ubuntu24.04/aarch64 는 발행한 번들의 것과 파일
 67개가 전부 같았습니다.
+
+==== 우분투 26.04
+
+26.04 (resolute) 는 2026-12 에 x86_64 만 넣었습니다. 기준은 위와 같이 GA root tarball
+(`resolute/release-20260421`) 이고, 24.04 의 분기를 그대로 옮긴 뒤 노드에서 드러난 차이 다섯을
+고쳤습니다.
+
+*시간 데몬은 chrony 를 그대로 둡니다.* 22.04 와 24.04 는 `ntp`·`chrony` 를 지우고 번들의
+systemd-timesyncd 로 시간을 맞춥니다. 26.04 의 `ubuntu-minimal` 은 `chrony | time-daemon` 에
+의존하고, `ntp` 패키지는 저장소에서 사라졌습니다 (time-daemon 은 chrony·ntpsec·openntpd·
+systemd-timesyncd 가 Provides). 같은 방식으로 chrony 를 지우면 저장소 없는 노드에서는 그 의존을
+채울 것이 없어 실패하거나, `ubuntu-minimal` 까지 빠집니다. 그래서 26.04 는 거꾸로 갑니다. 번들
+systemd 에서 timesyncd 를 빼고 `chrony` 디렉토리를 따로 두며, 노드에 chrony 아닌 time-daemon 이
+있으면 (`dpkg-query` 의 Provides 로 찾습니다) `ubuntu2604_replace_time_daemons` 가 그것을 번들의
+chrony 와 한 번의 `apt-get install ... <이름>-` 으로 바꿉니다. dpkg 는 가상 패키지의 Conflicts 를
+알아서 풀지 않으므로 한 트랜잭션이어야 합니다. 설정은 `/etc/chrony/chrony.conf` 를 통째로 쓰고
+(`templates/chrony-ubuntu.conf.j2`; 이미지의 `sourcedir`·`pool` 은 넣지 않습니다), 유닛은
+`chrony` 입니다. `chronyd` 는 그 별칭이라 `systemctl enable chronyd` 가 "linked unit file" 이라며
+거부합니다. 26.04 tzdata 에는 `right/` 존이 없어서 `leapsectz right/UTC` 대신 tzdata 의
+`leap-seconds.list` 를 `leapseclist` 로 읽습니다.
+
+같은 이유로 26.04 에서는 `systemd` 디렉토리를 principal 로 두지 않습니다. principal 로 두는 이유가
+"번들의 timesyncd 가 systemd 를 같은 버전으로 원한다" 였는데, chrony 는 systemd 의 어떤 버전도
+요구하지 않습니다. 그래서 그 디렉토리는 다른 의존성처럼 필요할 때만 깔리고, 더 새 systemd 를 든
+노드는 그것을 유지합니다.
+
+*Pre-Depends 는 dpkg 를 두 번 부릅니다.* 26.04 의 systemd 259 는 `libsystemd-shared (= 259.9)` 에
+Pre-Depends 합니다. dpkg 는 Pre-Depends 대상이 configure 된 뒤에야 unpack 하고, 한 번의 `dpkg -i`
+안에서는 모든 unpack 이 끝나기 전에 아무것도 configure 하지 않습니다. 그래서 디렉토리를 한 번에 넘기면
+systemd 와 udev 를 거부하고 나머지를 configure 하지 않은 채 끝났습니다 (GA 기준 첫 오프라인 설치).
+`deb_dpkg_install_ordered` 는 목록 안의 다른 deb 가 Pre-Depends 하는데 노드가 그 조건을 아직
+채우지 못하고, 자기는 그런 것이 없는 deb 만 먼저 한 번 넘기고 나머지를 한 번에 넘깁니다. 노드가 이미
+채우는 Pre-Depends 는 세지 않습니다. 채운다는 판단은 dpkg 를 따릅니다. 설치된 패키지는 그 버전으로,
+unpack 만 되고 configure 되지 않은 패키지(중간에 끊긴 실행이 남기는 상태)는 unpack 된 버전과
+마지막으로 configure 된 버전이 둘 다 조건에 맞아야 채운 것으로 봅니다 (dpkg 1.21·1.23 에 더미 deb 를
+넣어 대조). 설치된 것만 셌다면 끊긴 22.04 노드를 다시 돌릴 때마다 systemd 가 혼자 넘어가 같은
+곳에서 실패했을 것입니다. `systemd-sysv` 는 22.04·24.04·26.04 모두 버전 없이 `systemd`
+에 Pre-Depends 하는데, 이것까지 세면 22.04·24.04 에서 systemd 가 혼자 먼저 넘어가 `libsystemd0
+(=)` 를 못 찾고 configure 되지 않습니다. 26.04 에서 처음 단계별로 재귀하게 썼을 때 실제로 그렇게
+깨졌습니다. 그래서 22.04·24.04 는 전과 같이 한 번에 넘어갑니다. 나뉘는 것은 한 번의 `dpkg -i` 가
+이미 거부했을 경우뿐입니다. 26.04 GA 노드는 두 번에 나뉘어 들어갔고, 26.04.1 노드는 systemd 를
+이미 번들과 같은 버전으로 들고 있어 그 디렉토리에서 깔 것이 없었습니다. Pre-Depends 가 두 단계 이상
+이어진 디렉토리는 지금 없습니다.
+
+첫 실행은 나머지가 unpack 되기 전에 configure 됩니다. 그래서 첫 실행의 deb 가 같은 목록의 다른 deb 에
+노드가 채우지 못하는 버전으로 Depends 하면 그 deb 는 configure 되지 않고, 다시 돌려도 매번 같은 곳에서
+멈춥니다. 지금 번들에서는 닿지 않지만(26.04 `libsystemd-shared` 의 Depends 는 libc6·libcrypt1·libssl3t64
+뿐이고 GA 가 모두 채움), systemd 업데이트로 번들을 다시 만들면 생길 수 있어 두 실행 전에 이것을 보고
+아무것도 넘기지 않고 멈춥니다. 그런 deb 를 첫 실행에 함께 넣는 길도 있지만, 실제 deb 로 시험한 적 없는
+나뉜 모양이 늘어나고 Breaks 같은 관계가 새로 걸릴 수 있어 멈추는 쪽을 골랐습니다.
+
+*setup-venv 는 python 디렉토리를 깔기 전에 apt 로 시뮬레이션합니다.* venv 용 python 디렉토리는
+principal 이라 노드가 더 새 python 을 들고 있어도 번들 판으로 내립니다. 노드에 `libpython3.14-dev`
+처럼 python 을 `(=)` 로 묶는 패키지가 있으면 dpkg 는 거부하지 않고 python 만 옮겨 그 패키지를 깨진
+채로 둡니다 (dpkg 1.23 에서 더미 deb 로 rc=0, `apt-get check` 만 실패). 26.04 의 `ubuntu2604_setup` 은
+깔기 전에 `deb_require_installable` 로 시뮬레이션해서 그런 노드를 아무것도 바꾸기 전에 멈춥니다.
+22.04·24.04 는 동작을 바꾸지 않으려고 그대로 두었습니다.
+
+*awk 는 gawk 입니다.* 26.04 의 `awk` 는 gawk 이고, 열 수 없는 파일을 만나면 거기서 fatal 로
+끝납니다. 22.04·24.04 는 chrony 를 지우므로 이 경로를 탄 적이 없었습니다. `check-node-state.sh` 의
+`get_time_sources` 에 `/etc/chrony/chrony.conf` 를 더하기만 하면 앞의 rhel 경로
+`/etc/chrony.conf` 에서 멈춰 26.04 에서는 아무것도 읽지 못하므로, 있는 파일만 넘깁니다.
+
+*initramfs 는 dracut 이 만듭니다.* 26.04 의 `update-initramfs` 는 dracut 110 의 래퍼이고
+`/etc/initramfs-tools/modules` 를 읽지 않습니다. `gpu_passthrough` 는 22.04·24.04 의 파일과 함께
+`/etc/dracut.conf.d/99-ki-vfio-pci.conf` 도 씁니다 (rhel 과 같은 파일). 7.0.0-44 커널 모듈을 깐
+26.04.1 컨테이너에서 `update-initramfs -u` 뒤 `lsinitrd` 로 보면, 그 파일이 있을 때만 `vfio`,
+`vfio-pci`, `vfio-pci-core`, `vfio_iommu_type1` 이 들어가고 `/etc/initramfs-tools/modules` 만으로는
+하나도 들어가지 않았습니다.
+
+*파이썬은 3.14 하나뿐입니다.* 그래서 `python3.14` 묶음을 따로 두고 ansible 13.8.0 (ansible-core
+2.20.12, community.general 12.6.2) 을 고정했습니다. 제어 노드 ansible-core 2.17·2.19·2.20·2.21 과
+대상 22.04·24.04·26.04 를 서로 다 맞춰 보았고 (26.04 의 sudo 는 sudo-rs 입니다), 모두 통과했습니다.
+2.17 이 3.14 대상을 다루는 것은 그 판의 문서 범위 밖이지만 실제로는 됐습니다. CI 는 pytest 와
+ansible 문법 검사에 3.14 를 더했습니다.
+
+검증은 systemd 를 PID 1 로 띄우고 네트워크를 끈(`--network none`) Docker 컨테이너에서 했습니다. GA
+root, 26.04.1 root (`release-20261108`), 그리고 GA 에서 chrony 를 systemd-timesyncd 로 바꿔 둔
+노드 셋에서 `setup-venv.sh`, `install-packages.sh` (선언 버전, `dpkg --audit`, `apt-get check`),
+`setup-ntp-client.sh`·`reset-ntp-client.sh` (`chronyd -p` 로 설정 파싱, enabled·active,
+`get_time_sources`), `install-packages.sh --update` 재실행, `uninstall-packages.sh` (chrony 는 남음)를
+돌렸습니다. 셋째 노드에서는 timesyncd 가 빠지고 chrony 와 `ubuntu-minimal` 이 남았습니다. 실제
+노드에서 `setup-cluster.yml` 을 완주하는 것, 재부팅 뒤 vfio 바인딩, aarch64 는 아직 보지 않았습니다.
 
 === rhel 10 은 모듈을 올리지 못하는 노드에 커널을 깝니다
 
