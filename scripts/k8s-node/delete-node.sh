@@ -81,6 +81,7 @@ etcdctl_cmd=""
 playbook=""
 removed_node=""
 target_node_op=""
+force_drain=""
 k8s_cp_nodes=""
 ih_to_hostname_dict=""
 
@@ -94,6 +95,7 @@ main() {
   playbook=$($yq_cmd '.playbook' < "$vars_path")
   removed_node=$($yq_cmd '.target_nodes[0]' < "$vars_path")
   target_node_op=$($yq_cmd '.target_node_op' < "$vars_path")
+  force_drain=$($yq_cmd '.ki_force_drain // false' < "$vars_path")
   # The list the inventory declares rather than the one of the nodes still
   # answering, because the node being removed may be a broken one, and whether
   # its etcd member has to go is decided by what it was, not by whether it is
@@ -264,8 +266,13 @@ delete_k8s_node() {
   # pods, so a drain waits for pods that nothing is going to remove and times out,
   # which would leave the etcd member behind. Deleting the node object is what
   # releases them: the control plane cleans up the pods of a node that is gone
+  #
+  # -e force_drain= of remove-node.yml is what asks for the drain to go past
+  # what it would otherwise refuse. drain-node.sh says what that is going to cost
   if [[ $playbook != "remove-broken-node" ]]; then
-    "$ki_opt_scripts_path"/k8s-node/drain-node.sh --vars-path "$vars_path" "$knn"
+    local drain_args=(--vars-path "$vars_path")
+    [[ $force_drain = "true" ]] && drain_args+=(--force)
+    "$ki_opt_scripts_path"/k8s-node/drain-node.sh "${drain_args[@]}" "$knn"
   fi
 
   kubectl delete node "$knn"

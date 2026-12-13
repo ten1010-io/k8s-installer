@@ -16,6 +16,39 @@
         skip_deleting_from_cluster: ""
       when: sdfc is defined
 
+    # force_drain makes the drain of remove-node delete the pods of the node rather
+    # than evict them, past what a PodDisruptionBudget allows and with the pods no
+    # controller owns. Only remove-node takes it: every other playbook that drains
+    # a node brings it back, and a budget broken for a node that is coming back is
+    # an outage bought for nothing. Refused there rather than ignored, because
+    # somebody who typed it believes it is in force.
+    #
+    # Switched on by being given, the way fenced and all_nodes are, and refused
+    # with a value: -e force_drain=false reads as off to whoever typed it, and
+    # taking it as on would be deleting what they meant to keep
+    - name: Validate variable[\"force_drain\"]
+      fail:
+        msg: >-
+          Variable["force_drain"] is only taken by remove-node. A node that is drained
+          to be brought back keeps its PodDisruptionBudgets
+      when:
+        - force_drain is defined
+        - playbook != "remove-node"
+
+    - name: Validate variable[\"force_drain\"]
+      fail:
+        msg: >-
+          Variable["force_drain"] is given as "{{ force_drain }}". It is switched on by
+          being given at all: pass it as -e force_drain= to force the drain, and leave it
+          out for the drain that honours PodDisruptionBudgets
+      when:
+        - force_drain is defined
+        - force_drain | default('', true) | string | length > 0
+
+    - name: Set_fact variable[\"ki_force_drain\"]
+      set_fact:
+        ki_force_drain: "{{ force_drain is defined }}"
+
     - name: Set_fact variable[\"skip_resetting_vars_file\"]
       set_fact:
         skip_resetting_vars_file: ""

@@ -14,6 +14,17 @@
         - name: Execute delete-node.sh
           shell: "sudo {{ ki_opt_scripts_path }}/k8s-node/delete-node.sh {{ vars_path_arg }}"
           register: shell_result
+
+        # A forced drain writes out which pods no controller owns and which
+        # budgets it went past before it deletes them, and a shell task keeps
+        # what a script says to itself unless the run is verbose. Once the pods
+        # are gone this is the only record of them
+        - name: Print what the forced drain deleted
+          debug:
+            msg: "{{ shell_result.stderr_lines }}"
+          when:
+            - ki_force_drain | bool
+            - shell_result.stderr | trim | length > 0
       rescue:
         - name: Say that the cluster could not be reached and how to remove without it
           fail:

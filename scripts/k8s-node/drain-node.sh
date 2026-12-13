@@ -4,13 +4,16 @@ SCRIPT_DIR_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)
 
 print_usage() {
   cat <<EOF
-Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--vars-path path] [--cordon-only] <node>
+Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--vars-path path] [--cordon-only | --force] <node>
 Available options:
 -h, --help      Print this help and exit
 -v, --verbose   Print script debug info
 --vars-path     File path
 --cordon-only   Stop the node being given new pods and move nothing off it,
                 for a node whose kubelet is not running to end them
+--force         Delete the pods instead of evicting them, past what a
+                PodDisruptionBudget allows, and with them the pods no
+                controller owns, for a node that is leaving for good
 Arguments:
 node            The name the node has in the cluster
 EOF
@@ -20,6 +23,7 @@ EOF
 parse_params() {
   vars_path=""
   cordon_only="false"
+  force="false"
 
   while :; do
     case "${1-}" in
@@ -27,6 +31,7 @@ parse_params() {
     -v | --verbose) set -x ;;
     --no-color) NO_COLOR=1 ;;
     --cordon-only) cordon_only="true" ;;
+    --force) force="true" ;;
     --vars-path)
       [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
       vars_path="${2-}"
@@ -42,6 +47,7 @@ parse_params() {
 
   [[ -z "${vars_path-}" ]] && die "[ERROR] Missing required option: --vars-path"
   [[ ${#args[@]} -lt 1 ]] && die "[ERROR] Missing required argument: node"
+  [[ $cordon_only = "true" && $force = "true" ]] && die "[ERROR] --cordon-only and --force can not be given together"
 
   return 0
 }
@@ -114,6 +120,8 @@ main() {
 
   if [[ $cordon_only = "true" ]]; then
     cordon_k8s_node "$knn"
+  elif [[ $force = "true" ]]; then
+    force_drain_k8s_node "$knn"
   else
     drain_k8s_node "$knn"
   fi
@@ -179,6 +187,72 @@ drain_k8s_node() {
       --delete-emptydir-data \
       --ignore-daemonsets ||
     die "[ERROR] Failed to drain the k8s node[\"$knn\"]. a pod of it could not be moved within $DRAIN_TIMEOUT, which a PodDisruptionBudget that can not be met or a pod no controller owns both look like. the node is left cordoned, so run uncordon-node.sh against it to put it back into service"
+
+  return 0
+}
+
+# What the drain above refuses, done anyway, for a node that is leaving the
+# cluster for good and is not coming back to take its pods up again: asked for
+# with -e force_drain= of remove-node.yml and by nothing else.
+#
+# --disable-eviction deletes the pods rather than asking the eviction api, so no
+# PodDisruptionBudget is consulted, and --force takes the pods no controller
+# owns, which nothing starts again anywhere else. Both are what was refused
+# above, so what is about to be lost is written out first: the run is the only
+# record of it once the pods are gone.
+#
+# The grace period is still the one each pod asked for. What a force drain is
+# for is a budget or an unowned pod standing in the way, not a pod that takes
+# its time, and the timeout bounds the wait either way
+force_drain_k8s_node() {
+  local knn=$1
+
+  report_pods_lost_to_force_drain "$knn"
+
+  msg "[INFO] Force draining k8s node[\"$knn\"]"
+  kubectl drain "$knn" \
+      --timeout "$DRAIN_TIMEOUT" \
+      --delete-emptydir-data \
+      --ignore-daemonsets \
+      --disable-eviction \
+      --force ||
+    die "[ERROR] Failed to force drain the k8s node[\"$knn\"] within $DRAIN_TIMEOUT. no budget and no owner stands in the way of a force drain, so what is left is a pod that did not end in its grace period, which a kubelet that is no longer ending pods looks like. the node is left cordoned, so run uncordon-node.sh against it to put it back into service"
+
+  return 0
+}
+
+# Reported and not asked about: by the time this runs the decision has been made
+# on the command line. The budgets are the ones that allow no disruption right
+# now in a namespace that has a pod on this node, which is every budget the
+# eviction api would have stopped on and possibly one more, as matching a
+# budget's selector against the pods is more than is worth doing to print a
+# warning
+report_pods_lost_to_force_drain() {
+  local knn=$1
+
+  local pods
+  pods=$(kubectl get pods -A --field-selector "spec.nodeName=$knn" --no-headers \
+      -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind') ||
+    die "[ERROR] Failed to list the pods of the k8s node[\"$knn\"]"
+
+  local unowned
+  unowned=$(awk '$3 == "<none>" { print "  " $1 "/" $2 }' <<< "$pods")
+  [[ -n $unowned ]] &&
+    msg "[WARN] These pods of the k8s node[\"$knn\"] are owned by no controller. they are deleted and nothing starts them again anywhere:\n$unowned"
+
+  local pdbs
+  pdbs=$(kubectl get pdb -A --no-headers \
+      -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,ALLOWED:.status.disruptionsAllowed') ||
+    die "[ERROR] Failed to list the PodDisruptionBudgets of the cluster"
+
+  local namespaces
+  namespaces=$(awk '{ print $1 }' <<< "$pods" | sort -u)
+
+  local blocking
+  blocking=$(awk 'NR == FNR { ns[$1] = 1; next } ($1 in ns) && $3 == "0" { print "  " $1 "/" $2 }' \
+      <(echo "$namespaces") <(echo "$pdbs"))
+  [[ -n $blocking ]] &&
+    msg "[WARN] These PodDisruptionBudgets allow no disruption now and are not consulted, so the pods they guard on the k8s node[\"$knn\"] go at once:\n$blocking"
 
   return 0
 }
