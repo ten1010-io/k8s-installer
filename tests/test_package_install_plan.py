@@ -54,6 +54,8 @@ if [[ $1 = --compare-versions ]]; then
     eq) [[ $a = "$b" ]] ;;
     gt) [[ $a != "$b" && $newest = "$a" ]] ;;
     lt) [[ $a != "$b" && $newest = "$b" ]] ;;
+    ge) [[ $newest = "$a" ]] ;;
+    le) [[ $newest = "$b" ]] ;;
     *) exit 2 ;;
   esac
   exit $?
@@ -64,15 +66,29 @@ printf '%s\\n' "$*" >> "$STUB_LOG"
 # A deb is a file beside a .fields file holding what dpkg-deb -W would say of
 # it: package, version, architecture and the Source field, tab separated. The
 # Source field carries a version in parentheses where the source was built at
-# another one than the binary, which is why one of the fixtures below has one
+# another one than the binary, which is why one of the fixtures below has one.
+# dpkg-deb -f asks for one field: the package from the same file, and the
+# Pre-Depends and Depends from a .pre-depends and a .depends file beside it,
+# empty when there is none
 DPKG_DEB_STUB = """#!/usr/bin/env bash
+if [[ $1 = -f ]]; then
+  case $3 in
+    Package) cut -f1 "$2.fields" ;;
+    Pre-Depends) cat "$2.pre-depends" 2>/dev/null || true ;;
+    Depends) cat "$2.depends" 2>/dev/null || true ;;
+    *) exit 2 ;;
+  esac
+  exit 0
+fi
 cat "${@: -1}.fields"
 """
 
 # What the node holds, one installed package per line of STUB_STATUS: source,
 # package, version and what it depends on, tab separated. Answers the two
 # questions deb_plan asks: every package by its source with its dependencies,
-# and the version of one package
+# and the version of one package. A package is installed unless STUB_STATES
+# says otherwise, one per line as package|status|config version, the state a
+# run cut off halfway leaves; the config version is said only when asked for
 DPKG_QUERY_STUB = """#!/usr/bin/env bash
 fmt="" name=""
 for arg in "$@"; do
@@ -91,7 +107,17 @@ fi
 name=${name%%:*}
 while IFS=$'\\t' read -r source package version depends; do
   if [[ $package = "$name" ]]; then
-    printf 'ii \\t%s\\n' "$version"
+    state="ii " config=""
+    if [[ -f $STUB_STATES ]]; then
+      while IFS='|' read -r p s c; do
+        [[ $p = "$name" ]] && state=$s config=$c
+      done < "$STUB_STATES"
+    fi
+    if [[ $fmt = *Config-Version* ]]; then
+      printf '%s\\t%s\\t%s\\n' "$state" "$version" "$config"
+    else
+      printf '%s\\t%s\\n' "$state" "$version"
+    fi
     exit 0
   fi
 done < "$STUB_STATUS"
@@ -110,6 +136,7 @@ class Host:
         self.log = tmp_path / "calls.log"
         self.status = tmp_path / "status"
         self.status.write_text("")
+        self.states = tmp_path / "states"
         self.facts = tmp_path / "facts.yml"
         for name, body in (("rpm", RPM_STUB), ("dpkg", DPKG_STUB),
                            ("dpkg-deb", DPKG_DEB_STUB), ("dpkg-query", DPKG_QUERY_STUB)):
@@ -129,15 +156,22 @@ class Host:
         known = yaml.safe_load(self.facts.read_text()) if self.facts.exists() else []
         self.facts.write_text(yaml.safe_dump(known + [facts]))
 
-    def deb(self, path, package, version, source=None, arch="amd64"):
+    def deb(self, path, package, version, source=None, arch="amd64", pre_depends=None, depends=None):
         file = self.bundle / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.touch()
         (self.bundle / f"{path}.fields").write_text(f"{package}\t{version}\t{arch}\t{source or package}\n")
+        if pre_depends:
+            (self.bundle / f"{path}.pre-depends").write_text(f"{pre_depends}\n")
+        if depends:
+            (self.bundle / f"{path}.depends").write_text(f"{depends}\n")
 
-    def installed(self, package, version, source=None, depends=""):
+    def installed(self, package, version, source=None, depends="", state=None, config_version=""):
         with self.status.open("a") as f:
             f.write(f"{source or package}\t{package}\t{version}\t{depends}\n")
+        if state:
+            with self.states.open("a") as f:
+                f.write(f"{package}|{state}|{config_version}\n")
 
     def run(self, library, script):
         env = dict(os.environ)
@@ -145,6 +179,7 @@ class Host:
         env.update({
             "STUB_LOG": self.log.as_posix(),
             "STUB_STATUS": self.status.as_posix(),
+            "STUB_STATES": self.states.as_posix(),
             "FACTS": self.facts.as_posix(),
             "PYTHON": Path(sys.executable).as_posix(),
             "LIB": LIB.as_posix(),
@@ -627,6 +662,8 @@ def test_the_venv_directories_of_a_rhel(host, os_dir, holds, dirs):
     ("ubuntu22.04", "python3.10-venv", []),
     ("ubuntu24.04", None, ["python3.12", "python3.12-venv"]),
     ("ubuntu24.04", "python3.12-venv", []),
+    ("ubuntu26.04", None, ["python3.14", "python3.14-venv"]),
+    ("ubuntu26.04", "python3.14-venv", []),
 ])
 def test_the_venv_directories_of_an_ubuntu(host, os_dir, venv, dirs):
     if venv:
@@ -636,6 +673,95 @@ def test_the_venv_directories_of_an_ubuntu(host, os_dir, venv, dirs):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == dirs
+
+
+# What the install of 26.04 swaps for the chrony of the bundle, which
+# check-packages.sh assumes gone the same way: dpkg-query lists every package
+# with what it provides
+DPKG_QUERY_PROVIDES_STUB = """#!/usr/bin/env bash
+cat "$STUB_STATUS"
+"""
+
+
+def test_the_time_daemons_26_04_replaces_are_every_other_provider_of_time_daemon(host):
+    (host.bin / "dpkg-query").write_text(DPKG_QUERY_PROVIDES_STUB)
+    host.status.write_text(
+        "ii \tchrony\ttime-daemon\n"
+        "ii \tsystemd-timesyncd\ttime-daemon\n"
+        "ii \tntpsec\tntp, time-daemon (= 1.2)\n"
+        "rc \topenntpd\ttime-daemon\n"
+        "ii \tlibtime-daemon-perl\t\n"
+        "ii \tsystemd\tsystemd-sysusers, time-daemonize\n")
+
+    result = host.run("package-sets.sh", "ubuntu_removed_packages ubuntu26.04")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["systemd-timesyncd", "ntpsec"]
+
+
+@pytest.mark.parametrize("os_dir", ["ubuntu22.04", "ubuntu24.04"])
+def test_what_an_older_ubuntu_removes_is_named(host, os_dir):
+    result = host.run("package-sets.sh", f"ubuntu_removed_packages {os_dir}")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["ntp", "chrony"]
+
+
+def test_only_26_04_carries_a_chrony_directory_after_systemd(host):
+    older = host.run("package-sets.sh", "ubuntu_deb_dirs ubuntu24.04")
+    newer = host.run("package-sets.sh", "ubuntu_deb_dirs ubuntu26.04")
+
+    assert older.returncode == 0 and newer.returncode == 0
+    assert "chrony" not in older.stdout.split()
+    dirs = newer.stdout.split()
+    assert dirs.index("chrony") == dirs.index("systemd") + 1
+    assert [d for d in dirs if d != "chrony"] == older.stdout.split()
+
+
+FILES_26_04 = ["b/nfs-common/a.deb", "b/systemd/s.deb", "b/systemd/t.deb", "b/chrony/c.deb", "b/dbus/d.deb"]
+
+
+@pytest.mark.parametrize("os_dir, removed, order", [
+    # A node to swap a time-daemon on lays the chrony down before anything else
+    ("ubuntu26.04", ["systemd-timesyncd"], ["b/chrony/c.deb", "b/nfs-common/a.deb", "b/systemd/s.deb",
+                                            "b/systemd/t.deb", "b/dbus/d.deb"]),
+    # One that holds chrony only lays it down after systemd, as listed
+    ("ubuntu26.04", [], FILES_26_04),
+    ("ubuntu24.04", ["ntp", "chrony"], FILES_26_04),
+])
+def test_debs_are_tried_in_the_order_the_install_lays_them_down(host, os_dir, removed, order):
+    result = host.run("package-sets.sh", f"ubuntu_deb_install_order {os_dir} {' '.join(removed)} -- {' '.join(FILES_26_04)}")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == order
+
+
+def test_the_chrony_goes_ahead_of_the_debs_of_the_venv_too(host):
+    # check-packages.sh tries the debs of the venv ahead of the rest with the
+    # removals from the first directory on: apt removes ubuntu-minimal at
+    # python3.14 when the chrony comes after it
+    files = ["b/python3.14/p.deb", "b/python3.14-venv/v.deb", "b/nfs-common/a.deb", "b/chrony/c.deb"]
+    result = host.run("package-sets.sh", f"ubuntu_deb_install_order ubuntu26.04 systemd-timesyncd -- {' '.join(files)}")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["b/chrony/c.deb"] + files[:3]
+
+
+def test_check_packages_orders_the_debs_of_the_venv_with_the_rest():
+    text = (LIB / "check-packages.sh").read_text(encoding="utf-8")
+    body = text[text.index("\nubuntu_check() {"):]
+    body = body[:body.index("\n}\n")]
+
+    assert re.search(r'union_by_name "\$\{venv_installs\[@\]\}" -- "\$\{planned\[@\]\}"', body)
+    assert re.search(r'together < <\(ubuntu_deb_install_order "\$os_dir" "\$\{removed\[@\]\}" -- "\$\{union\[@\]\}"\)',
+                     body)
+
+
+def test_nothing_is_ordered_when_nothing_goes_in(host):
+    result = host.run("package-sets.sh", "ubuntu_deb_install_order ubuntu26.04 systemd-timesyncd --")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
 
 
 def test_libibverbs_is_a_directory_only_where_the_node_does_not_hold_it(host):
@@ -715,3 +841,174 @@ def test_what_apt_refuses_for_a_directory_is_not_said_again_for_the_ones_after_i
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ['  directory["systemd"]:', "Remv libssl-dev [3.0.2-0ubuntu1.18]"]
     assert len(host.calls()) == 2
+def test_what_another_deb_pre_depends_on_goes_in_first_and_alone(host):
+    """The systemd 259 of ubuntu 26.04 pre-depends on libsystemd-shared at exactly its version.
+
+    dpkg unpacks a deb only once what it pre-depends on is configured, and configures
+    nothing of a run before all of it is unpacked, so on a node with an older
+    libsystemd-shared it goes in a run of its own. systemd-sysv pre-depends on systemd
+    with no version, which the node already meets, so that changes nothing; and systemd
+    depends on libsystemd0 at exactly its version, which is why it goes with the rest.
+    """
+    for package in ("libsystemd-shared", "libsystemd0", "systemd-sysv", "systemd"):
+        host.installed(package, "259.5-0ubuntu1", source="systemd")
+    host.installed("libc6", "2.43-2ubuntu1", source="glibc")
+    host.deb("systemd/libsystemd-shared.deb", "libsystemd-shared", "259.9-0ubuntu0.1", source="systemd")
+    host.deb("systemd/libsystemd0.deb", "libsystemd0", "259.9-0ubuntu0.1", source="systemd")
+    host.deb("systemd/systemd-sysv.deb", "systemd-sysv", "259.9-0ubuntu0.1", source="systemd",
+             pre_depends="systemd")
+    host.deb("systemd/systemd.deb", "systemd", "259.9-0ubuntu0.1",
+             pre_depends="libc6 (>= 2.38), libsystemd-shared (= 259.9-0ubuntu0.1)")
+
+    result = host.run("deb-common.sh", """
+        deb_install_files systemd --force-confnew -- systemd/libsystemd-shared.deb systemd/libsystemd0.deb \\
+          systemd/systemd-sysv.deb systemd/systemd.deb
+        echo "installed=$deb_installed_count"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert host.calls() == [
+        "-i --force-confnew systemd/libsystemd-shared.deb",
+        "-i --force-confnew systemd/libsystemd0.deb systemd/systemd-sysv.deb systemd/systemd.deb",
+    ]
+    assert "installed=4" in result.stdout
+
+
+def test_a_pre_dependency_the_node_already_meets_keeps_one_run(host):
+    """systemd-sysv pre-depends on systemd with no version on 22.04 and 24.04 as well.
+
+    The node holds systemd, so dpkg takes the directory in one run as it always has.
+    Splitting on it would hand systemd over on its own, ahead of the libsystemd0 and
+    libsystemd-shared it depends on at exactly its version, and leave it unconfigured.
+    """
+    for package in ("libsystemd-shared", "libsystemd0", "systemd-sysv", "systemd"):
+        host.installed(package, "255.4-1ubuntu8.10", source="systemd")
+    host.deb("systemd/libsystemd-shared.deb", "libsystemd-shared", "255.4-1ubuntu8.19", source="systemd")
+    host.deb("systemd/libsystemd0.deb", "libsystemd0", "255.4-1ubuntu8.19", source="systemd")
+    host.deb("systemd/systemd-sysv.deb", "systemd-sysv", "255.4-1ubuntu8.19", source="systemd",
+             pre_depends="systemd")
+    host.deb("systemd/systemd.deb", "systemd", "255.4-1ubuntu8.19",
+             pre_depends="libblkid1 (>= 2.30.2), libc6 (>= 2.39)")
+
+    result = host.run("deb-common.sh", """
+        deb_install_files systemd --force-confnew -- systemd/libsystemd-shared.deb systemd/libsystemd0.deb \\
+          systemd/systemd-sysv.deb systemd/systemd.deb
+        echo "installed=$deb_installed_count"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert host.calls() == [
+        "-i --force-confnew systemd/libsystemd-shared.deb systemd/libsystemd0.deb "
+        "systemd/systemd-sysv.deb systemd/systemd.deb",
+    ]
+    assert "installed=4" in result.stdout
+
+
+def test_a_run_cut_off_after_unpacking_systemd_still_takes_one_run(host):
+    """A run stopped halfway leaves systemd unpacked at the new version and not configured.
+
+    dpkg takes the pre-dependency of systemd-sysv on systemd from what it unpacked and
+    the version last configured, the one the node ran before, as it does within one run. Asking for an
+    installed systemd instead would hand systemd over on its own on every run after,
+    and fail each time on the libsystemd0 it depends on at exactly its version.
+    """
+    host.installed("libsystemd-shared", "255.4-1ubuntu8.10", source="systemd")
+    host.installed("libsystemd0", "255.4-1ubuntu8.19", source="systemd",
+                   state="iU ", config_version="255.4-1ubuntu8.10")
+    host.installed("systemd-sysv", "255.4-1ubuntu8.10", source="systemd")
+    host.installed("systemd", "255.4-1ubuntu8.19", source="systemd",
+                   state="iU ", config_version="255.4-1ubuntu8.10")
+    host.deb("systemd/libsystemd-shared.deb", "libsystemd-shared", "255.4-1ubuntu8.19", source="systemd")
+    host.deb("systemd/libsystemd0.deb", "libsystemd0", "255.4-1ubuntu8.19", source="systemd")
+    host.deb("systemd/systemd-sysv.deb", "systemd-sysv", "255.4-1ubuntu8.19", source="systemd",
+             pre_depends="systemd")
+    host.deb("systemd/systemd.deb", "systemd", "255.4-1ubuntu8.19",
+             pre_depends="libblkid1 (>= 2.30.2), libc6 (>= 2.39)")
+
+    result = host.run("deb-common.sh", """
+        deb_install_files systemd --force-confnew -- systemd/libsystemd-shared.deb systemd/libsystemd0.deb \\
+          systemd/systemd-sysv.deb systemd/systemd.deb
+        echo "installed=$deb_installed_count"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert host.calls() == [
+        "-i --force-confnew systemd/libsystemd-shared.deb systemd/libsystemd0.deb "
+        "systemd/systemd-sysv.deb systemd/systemd.deb",
+    ]
+    assert "installed=4" in result.stdout
+
+
+def test_an_unpacked_deb_meets_a_pre_dependency_only_at_the_version_it_unpacked_too(host):
+    """dpkg takes a pre-dependency on a package left unpacked from both of its versions.
+
+    A run cut off after unpacking libsystemd-shared from another bundle leaves it at a
+    version systemd does not allow, though the one last configured would do. dpkg
+    refuses systemd on that, so libsystemd-shared goes in first, at the version wanted.
+    """
+    host.installed("libsystemd-shared", "259.10-0ubuntu0.1", source="systemd",
+                   state="iU ", config_version="259.9-0ubuntu0.1")
+    host.installed("systemd", "259.5-0ubuntu1", source="systemd")
+    host.installed("libc6", "2.43-2ubuntu1", source="glibc")
+    host.deb("systemd/libsystemd-shared.deb", "libsystemd-shared", "259.9-0ubuntu0.1", source="systemd")
+    host.deb("systemd/systemd.deb", "systemd", "259.9-0ubuntu0.1",
+             pre_depends="libc6 (>= 2.38), libsystemd-shared (= 259.9-0ubuntu0.1)")
+
+    result = host.run("deb-common.sh", """
+        deb_dpkg_install_ordered --force-confnew -- systemd/libsystemd-shared.deb systemd/systemd.deb
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert host.calls() == [
+        "-i --force-confnew systemd/libsystemd-shared.deb",
+        "-i --force-confnew systemd/systemd.deb",
+    ]
+
+
+def test_a_deb_that_goes_first_but_depends_on_the_rest_refuses_the_node(host):
+    """The first run is configured before the rest is unpacked.
+
+    A libsystemd-shared that depends on a libssl3t64 of the same directory newer than the
+    node's would stay unconfigured in that run, and every run after would stop at it
+    again. That is refused before dpkg is handed anything.
+    """
+    host.installed("libsystemd-shared", "259.5-0ubuntu1", source="systemd")
+    host.installed("systemd", "259.5-0ubuntu1", source="systemd")
+    host.installed("libssl3t64", "3.5.0-1ubuntu1", source="openssl")
+    host.deb("systemd/libsystemd-shared.deb", "libsystemd-shared", "259.9-0ubuntu0.1", source="systemd",
+             depends="libc6 (>= 2.39), libssl3t64 (>= 3.6.0)")
+    host.deb("systemd/libssl3t64.deb", "libssl3t64", "3.6.1-1ubuntu1", source="openssl")
+    host.deb("systemd/systemd.deb", "systemd", "259.9-0ubuntu0.1",
+             pre_depends="libsystemd-shared (= 259.9-0ubuntu0.1)")
+
+    result = host.run("deb-common.sh", """
+        deb_dpkg_install_ordered --force-confnew -- systemd/libsystemd-shared.deb systemd/libssl3t64.deb \
+          systemd/systemd.deb
+    """)
+
+    assert result.returncode != 0
+    assert "libssl3t64" in result.stderr
+    assert host.calls() == []
+
+
+def test_a_deb_that_goes_first_and_depends_on_what_the_node_holds_goes_in_first(host):
+    """What the first run depends on and the node already meets does not hold it back."""
+    host.installed("libsystemd-shared", "259.5-0ubuntu1", source="systemd")
+    host.installed("systemd", "259.5-0ubuntu1", source="systemd")
+    host.installed("libssl3t64", "3.6.1-1ubuntu1", source="openssl")
+    host.deb("systemd/libsystemd-shared.deb", "libsystemd-shared", "259.9-0ubuntu0.1", source="systemd",
+             depends="libc6 (>= 2.39), libssl3t64 (>= 3.4.0)")
+    host.deb("systemd/libssl3t64.deb", "libssl3t64", "3.6.1-1ubuntu1", source="openssl")
+    host.deb("systemd/systemd.deb", "systemd", "259.9-0ubuntu0.1",
+             pre_depends="libsystemd-shared (= 259.9-0ubuntu0.1)")
+
+    result = host.run("deb-common.sh", """
+        deb_dpkg_install_ordered --force-confnew -- systemd/libsystemd-shared.deb systemd/libssl3t64.deb \
+          systemd/systemd.deb
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert host.calls() == [
+        "-i --force-confnew systemd/libsystemd-shared.deb",
+        "-i --force-confnew systemd/libssl3t64.deb systemd/systemd.deb",
+    ]

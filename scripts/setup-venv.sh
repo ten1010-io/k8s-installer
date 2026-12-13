@@ -81,6 +81,7 @@ source "$SCRIPT_DIR_PATH/all-node/linux-package/package-sets.sh"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -114,6 +115,11 @@ main() {
 
   if [[ $os_distribution = "ubuntu" && $os_major_version = "24.04" && $os_minor_version -le "$UBUNTU2404_SUPPORTED_MINOR_VERSION" ]]; then
     ubuntu2404_setup
+    exit 0
+  fi
+
+  if [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    ubuntu2604_setup
     exit 0
   fi
 
@@ -256,6 +262,40 @@ ubuntu2404_setup() {
     "$KI_OPT_VENV_PATH"/bin/pip3.12 install --no-index -f "$KI_OPT_BUNDLE_PATH"/python-packages/python3.12/$ARCH/jinja2-cli jinja2-cli PyYAML
     "$KI_OPT_VENV_PATH"/bin/pip3.12 install --no-index -f "$KI_OPT_BUNDLE_PATH"/python-packages/python3.12/$ARCH/ansible ansible jmespath
     "$KI_OPT_VENV_PATH"/bin/pip3.12 install --no-index -f "$KI_OPT_BUNDLE_PATH"/python-packages/python3.12/$ARCH/pydantic pydantic
+  fi
+
+  validate_venv_directory
+
+  msg ""
+  msg "[INFO] To activate venv, run the following"
+  msg "source $KI_OPT_VENV_PATH/bin/activate"
+
+  return 0
+}
+
+ubuntu2604_setup() {
+  local dirs=()
+  mapfile -t dirs < <(venv_package_dirs ubuntu26.04)
+  if [[ ${#dirs[@]} -gt 0 ]]; then
+    local base="$KI_OPT_BUNDLE_PATH/linux-packages/ubuntu26.04/$ARCH"
+    export DEBIAN_FRONTEND=noninteractive
+    ubuntu_plan_dirs "${dirs[@]/#/$base/}"
+    ubuntu_install_dir "$base/python3.14"
+    ubuntu_install_dir "$base/python3.14-venv"
+    export DEBIAN_FRONTEND=""
+  fi
+
+  if keep_existing_venv; then
+    msg "[INFO] K8s installer will use existing venv"
+  else
+    msg "[INFO] K8s installer will create virtual environment[\"venv\"]"
+
+    require_python_packages_bundled python3.14
+    python3.14 -m venv "$KI_OPT_VENV_PATH"
+    "$KI_OPT_VENV_PATH"/bin/pip3.14 install --no-index -f "$KI_OPT_BUNDLE_PATH"/python-packages/python3.14/$ARCH/netifaces netifaces
+    "$KI_OPT_VENV_PATH"/bin/pip3.14 install --no-index -f "$KI_OPT_BUNDLE_PATH"/python-packages/python3.14/$ARCH/jinja2-cli jinja2-cli PyYAML
+    "$KI_OPT_VENV_PATH"/bin/pip3.14 install --no-index -f "$KI_OPT_BUNDLE_PATH"/python-packages/python3.14/$ARCH/ansible ansible jmespath
+    "$KI_OPT_VENV_PATH"/bin/pip3.14 install --no-index -f "$KI_OPT_BUNDLE_PATH"/python-packages/python3.14/$ARCH/pydantic pydantic
   fi
 
   validate_venv_directory

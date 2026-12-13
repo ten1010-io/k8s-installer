@@ -8,7 +8,7 @@ Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] --os os --out-path path [--arch
 Available options:
 -h, --help      Print this help and exit
 -v, --verbose   Print script debug info
---os            ubuntu22.04, ubuntu24.04, rhel8, rhel9 or rhel10, which must be what this machine runs
+--os            ubuntu22.04, ubuntu24.04, ubuntu26.04, rhel8, rhel9 or rhel10, which must be what this machine runs
 --out-path      Directory to fill, laid out as bundle/linux-packages/<os>/<arch> is
 --arch          The architecture to resolve for, as uname -m names it (x86_64, aarch64). Defaults to
                 this machine's, and has to be this machine's: the package manager resolves for the
@@ -62,8 +62,8 @@ parse_params() {
   [[ -z "${os-}" ]] && die "[ERROR] Missing required option: --os"
   [[ -z "${out_path-}" ]] && die "[ERROR] Missing required option: --out-path"
   case $os in
-  ubuntu22.04 | ubuntu24.04 | rhel8 | rhel9 | rhel10) ;;
-  *) die "[ERROR] Option --os takes ubuntu22.04, ubuntu24.04, rhel8, rhel9 or rhel10" ;;
+  ubuntu22.04 | ubuntu24.04 | ubuntu26.04 | rhel8 | rhel9 | rhel10) ;;
+  *) die "[ERROR] Option --os takes ubuntu22.04, ubuntu24.04, ubuntu26.04, rhel8, rhel9 or rhel10" ;;
   esac
 
   return 0
@@ -117,7 +117,7 @@ parse_params "$@"
 # is the same content a node of the newest point has.
 #
 # The oldest release is the oldest minor for rhel (8.0, 9.0, 10.0) and the GA
-# image for ubuntu (22.04 with no point release, 24.04 the same), since the
+# image for ubuntu (22.04 with no point release, 24.04 and 26.04 the same), since the
 # installer accepts a node of any point release from the first one on. An install
 # transaction that only downloads is what resolves it: a library that is
 # installed but too old for what is being pulled gets upgraded along with it,
@@ -421,8 +421,19 @@ harvest_deb_all() {
   harvest nfs-common nfs-common
   # The image ships every one of these, and they are built from one source at
   # one version, so systemd can not move without them. Named so that a split
-  # like the systemd-resolved of 24.04 is carried whatever the image calls it
-  harvest systemd systemd systemd-sysv systemd-timesyncd udev libnss-systemd libpam-systemd
+  # like the systemd-resolved of 24.04 is carried whatever the image calls it.
+  #
+  # 26.04 keeps its time on the chrony its image ships rather than on
+  # systemd-timesyncd (install-packages.sh), and the two conflict on
+  # time-daemon: named here, timesyncd has the plan take chrony off the image.
+  # chrony is a directory of its own there instead, after systemd, the way
+  # install-packages.sh lays it down
+  if [[ $os = "ubuntu26.04" ]]; then
+    harvest systemd systemd systemd-sysv udev libnss-systemd libpam-systemd
+    harvest chrony chrony
+  else
+    harvest systemd systemd systemd-sysv systemd-timesyncd udev libnss-systemd libpam-systemd
+  fi
   harvest dbus dbus
   harvest pigz pigz
   harvest slirp slirp4netns
@@ -449,17 +460,25 @@ harvest_deb_all() {
   # setup-venv.sh lays these down before install-packages.sh has touched the
   # node, in this order, so they are a group of their own. The GA image carries
   # the python of the os, and the venv package of the newest point wants that
-  # python at its own version, so the whole interpreter moves with it
+  # python at its own version, so the whole interpreter moves with it. 26.04
+  # carries 3.14 and no other python
   new_group
-  if [[ $os = "ubuntu22.04" ]]; then
+  case $os in
+  ubuntu22.04)
     harvest python3.10 python3.10
     harvest python3 python3
     harvest python3-distutils python3-distutils
     harvest python3.10-venv python3.10-venv
-  else
+    ;;
+  ubuntu24.04)
     harvest python3.12 python3.12
     harvest python3.12-venv python3.12-venv
-  fi
+    ;;
+  ubuntu26.04)
+    harvest python3.14 python3.14
+    harvest python3.14-venv python3.14-venv
+    ;;
+  esac
 
   return 0
 }

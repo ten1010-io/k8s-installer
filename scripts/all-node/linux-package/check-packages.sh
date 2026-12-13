@@ -138,6 +138,7 @@ source "$SCRIPT_DIR_PATH/../kernel/kernel-common.sh"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -171,6 +172,8 @@ main() {
     os_dir="ubuntu22.04"
   elif [[ $os_distribution = "ubuntu" && $os_major_version = "24.04" && $os_minor_version -le "$UBUNTU2404_SUPPORTED_MINOR_VERSION" ]]; then
     os_dir="ubuntu24.04"
+  elif [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    os_dir="ubuntu26.04"
   elif [[ $os_distribution = "rhel" && $os_major_version = "8" && $os_minor_version -le "$RHEL8_SUPPORTED_MINOR_VERSION" ]]; then
     os_dir="rhel8"
   elif [[ $os_distribution = "rhel" && $os_major_version = "9" && $os_minor_version -le "$RHEL9_SUPPORTED_MINOR_VERSION" ]]; then
@@ -497,7 +500,10 @@ ubuntu_check() {
 
   [[ $with_packages = "true" ]] || return 0
 
-  local dirs=("${UBUNTU_DEB_DIRS[@]}")
+  local dirs=()
+  mapfile -t dirs < <(ubuntu_deb_dirs "$os_dir")
+  local removed=()
+  mapfile -t removed < <(ubuntu_removed_packages "$os_dir")
   find_k8s_packages_dir "$base"
   [[ -n $k8s_dir ]] && dirs+=("$k8s_dir")
   local files=()
@@ -505,23 +511,33 @@ ubuntu_check() {
   [[ ${#files[@]} -gt 0 ]] || return 0
 
   # As install-packages.sh plans them (setup_deb_plan_args), on the node as it
-  # is once the time services it removes are gone
-  deb_principal_dirs=("$base/systemd")
+  # is once the time services it removes are gone, and tried in the order it
+  # lays them down (ubuntu_deb_install_order). 26.04 does not plan its systemd
+  # directory as a principal one, and lays the chrony of the bundle down first
+  # where it swaps another time-daemon for it. The install plans that chrony on
+  # its own before the rest, where this plans it with the rest. The debs of the
+  # venv are ordered with the rest: setup-venv.sh lays them down before the
+  # swap, but here the removals are tried from the first directory on, and
+  # without the chrony ahead apt would remove ubuntu-minimal at python3.14
+  deb_principal_dirs=()
+  [[ $os_dir != "ubuntu26.04" ]] && deb_principal_dirs+=("$base/systemd")
   [[ -n $k8s_dir ]] && deb_principal_dirs+=("$k8s_dir")
   deb_principals=("${principals[@]}")
-  deb_assume_absent=("${UBUNTU_REMOVED_PACKAGES[@]}")
+  deb_assume_absent=("${removed[@]}")
   local plan
   plan=$(deb_plan "${files[@]}")
   deb_assume_absent=()
   note_plan_blockers "$plan"
 
-  local installs=()
-  mapfile -t installs < <(deb_plan_installs <<< "$plan")
+  local planned=()
+  mapfile -t planned < <(deb_plan_installs <<< "$plan")
+  local union=()
+  mapfile -t union < <(union_by_name "${venv_installs[@]}" -- "${planned[@]}")
   local together=()
-  mapfile -t together < <(union_by_name "${venv_installs[@]}" -- "${installs[@]}")
+  mapfile -t together < <(ubuntu_deb_install_order "$os_dir" "${removed[@]}" -- "${union[@]}")
 
   local problems
-  if ! problems=$(deb_test_in_turn "${UBUNTU_REMOVED_PACKAGES[@]}" -- "${together[@]}"); then
+  if ! problems=$(deb_test_in_turn "${removed[@]}" -- "${together[@]}"); then
     problems=$(new_lines "$venv_problems" "$problems")
     if [[ -n $problems ]]; then
       add_report "  install-packages.sh: apt refuses the packages of the bundle on this node, or would remove packages of it to lay them down:\n$problems"

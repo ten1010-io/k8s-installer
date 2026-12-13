@@ -71,6 +71,7 @@ parse_params "$@"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -111,6 +112,11 @@ main() {
 
   if [[ $os_distribution = "ubuntu" && $os_major_version = "24.04" && $os_minor_version -le "$UBUNTU2404_SUPPORTED_MINOR_VERSION" ]]; then
     ubuntu2404_uninstall
+    exit 0
+  fi
+
+  if [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    ubuntu2604_uninstall
     exit 0
   fi
 
@@ -172,6 +178,45 @@ ubuntu2204_uninstall() {
 }
 
 ubuntu2404_uninstall() {
+  if [[ $("$ki_opt_scripts_path/systemctl.sh" exists kubelet) = "true" ]]; then
+    apt remove -y --purge --allow-change-held-packages \
+      kubeadm \
+      kubectl \
+      kubelet \
+      cri-tools \
+      kubernetes-cni
+  fi
+
+  if [[ $("$ki_opt_scripts_path/systemctl.sh" exists docker) = "true" ]]; then
+    if dpkg-query -W nvidia-container-toolkit &>/dev/null; then
+      apt remove -y --purge --allow-change-held-packages \
+        nvidia-container-toolkit \
+        nvidia-container-toolkit-base \
+        libnvidia-container1 \
+        libnvidia-container-tools
+    fi
+
+    apt remove -y --purge --allow-change-held-packages \
+      docker-ce \
+      docker-ce-cli \
+      docker-buildx-plugin \
+      docker-compose-plugin
+  fi
+  rm -f /etc/docker/daemon.json
+  rm -rf "$docker_root_path"
+
+  if [[ $("$ki_opt_scripts_path/systemctl.sh" exists containerd) = "true" ]]; then
+    apt remove -y --purge --allow-change-held-packages \
+      containerd.io
+  fi
+  rm -rf "$CONTAINERD_ROOT_PATH"
+
+  systemctl daemon-reload
+
+  return 0
+}
+
+ubuntu2604_uninstall() {
   if [[ $("$ki_opt_scripts_path/systemctl.sh" exists kubelet) = "true" ]]; then
     apt remove -y --purge --allow-change-held-packages \
       kubeadm \

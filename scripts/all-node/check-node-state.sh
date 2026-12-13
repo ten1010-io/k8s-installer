@@ -675,11 +675,23 @@ node_is_being_set_up() {
 
 # Whether the time daemon of this node is running, asked of the daemon that is
 # there for the same reason the offset is
+#
+# chrony runs as unit chronyd on rhel and as unit chrony on ubuntu 26.04, where
+# chronyd is only an alias, and the link that makes it one is there while the
+# unit is enabled: a 26.04 node whose chrony is running but not enabled answers
+# inactive for chronyd, so both names are asked
 time_daemon_is_active() {
-  local unit="systemd-timesyncd"
-  [[ $(has_command chronyc) = "true" ]] && unit="chronyd"
+  local units=("systemd-timesyncd")
+  [[ $(has_command chronyc) = "true" ]] && units=("chronyd" "chrony")
 
-  if systemctl is-active --quiet "$unit" 2>/dev/null; then echo "true"; else echo "false"; fi
+  local unit
+  for unit in "${units[@]}"; do
+    if systemctl is-active --quiet "$unit" 2>/dev/null; then
+      echo "true"
+      return 0
+    fi
+  done
+  echo "false"
 
   return 0
 }
@@ -697,10 +709,21 @@ time_sources_are_the_upstream() {
   return 0
 }
 
-# The servers the time daemon of this node is configured with, one per line
+# The servers the time daemon of this node is configured with, one per line.
+#
+# chrony reads /etc/chrony.conf on rhel and /etc/chrony/chrony.conf on ubuntu
+# 26.04, and a node has one of the two. Only the files that are there are
+# handed to awk: the awk of 26.04 is gawk, which stops at the first file it can
+# not open, so the rhel path in front left a 26.04 node with no sources at all
 get_time_sources() {
   if [[ $(has_command chronyc) = "true" ]]; then
-    awk '$1 == "server" || $1 == "pool" || $1 == "peer" { print $2 }' /etc/chrony.conf /etc/chrony.d/*.conf 2>/dev/null
+    local files=()
+    local file
+    for file in /etc/chrony.conf /etc/chrony.d/*.conf /etc/chrony/chrony.conf; do
+      [[ -f $file ]] && files+=("$file")
+    done
+    [[ ${#files[@]} = 0 ]] && return 0
+    awk '$1 == "server" || $1 == "pool" || $1 == "peer" { print $2 }' "${files[@]}" 2>/dev/null
     return 0
   fi
 

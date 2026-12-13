@@ -71,6 +71,7 @@ parse_params "$@"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -112,6 +113,11 @@ main() {
     exit 0
   fi
 
+  if [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    ubuntu2604_reset
+    exit 0
+  fi
+
   if [[ $os_distribution = "rhel" && $os_major_version = "8" && $os_minor_version -le "$RHEL8_SUPPORTED_MINOR_VERSION" ]]; then
     rhel8_reset
     exit 0
@@ -143,6 +149,15 @@ ubuntu2404_reset() {
     create_timesyncd_conf_file
     systemctl enable systemd-timesyncd
     systemctl restart systemd-timesyncd
+  fi
+}
+
+# chrony, as setup-ntp-client.sh says
+ubuntu2604_reset() {
+  if [[ $("$ki_opt_scripts_path/systemctl.sh" exists chrony) = "true" ]]; then
+    create_ubuntu_chrony_conf_file
+    systemctl enable chrony
+    systemctl restart chrony
   fi
 }
 
@@ -203,6 +218,24 @@ create_chrony_conf_file() {
   touch "$tmp_file_path"
   $yq_cmd -o json -i ".ntp_servers = $ntp_servers" "$tmp_file_path"
   $jinja2_cmd --format yaml -o "/etc/chrony.conf" "$SCRIPT_DIR_PATH"/templates/chrony.conf.j2 "$tmp_file_path"
+  rm "$tmp_file_path"
+}
+
+create_ubuntu_chrony_conf_file() {
+  local servers_len
+  local ntp_servers
+  servers_len=$($yq_cmd --null-input "$ki_cp_ntp_server_upstream_servers | length")
+  if [[ $servers_len -gt 0 ]]; then
+    ntp_servers=$ki_cp_ntp_server_upstream_servers
+  else
+    ntp_servers="[\"time1.google.com\", \"time2.google.com\"]"
+  fi
+
+  local tmp_file_path
+  tmp_file_path="$ki_tmp_root_path"/tmp-templates-vars.yml
+  touch "$tmp_file_path"
+  $yq_cmd -o json -i ".ntp_servers = $ntp_servers" "$tmp_file_path"
+  $jinja2_cmd --format yaml -o "/etc/chrony/chrony.conf" "$SCRIPT_DIR_PATH"/templates/chrony-ubuntu.conf.j2 "$tmp_file_path"
   rm "$tmp_file_path"
 }
 
