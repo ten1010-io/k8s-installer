@@ -172,7 +172,15 @@ main() {
 # substitution where a die only ends the subshell
 require_keep_file_names_something() {
   [[ $($yq_cmd '((.images // []) + (.charts // [])) | length' < "$keep_path") -eq 0 ]] &&
-    die "[ERROR] File[\"$keep_path\"] declares nothing under key[\"images\"] or key[\"charts\"]. everything the registry holds would be a candidate for deletion"
+    die "[ERROR] File[\"$keep_path\"] declares nothing under key[\"images\"] or key[\"charts\"]. everything the registry holds would be a candidate for deletion (key[\"kept\"] alone is not taken as the list: it names only what was pushed by hand)"
+
+  # A kept reference is compared as it is served, <repository>:<tag>. One
+  # without its tag matches nothing, and the image it meant would be deleted
+  local kept
+  for kept in $($yq_cmd '.kept // [] | .[]' < "$keep_path"); do
+    [[ ${kept##*/} == *:?* ]] ||
+      die "[ERROR] Reference[\"$kept\"] under key[\"kept\"] of file[\"$keep_path\"] names no tag. name it as it is served, <repository>:<tag>"
+  done
 
   return 0
 }
@@ -233,6 +241,12 @@ get_kept_refs() {
 
     echo "$repo_and_tag"
   done
+
+  # References kept as they are served, with nothing to pull them from: the
+  # image archives put into an archive by hand (push-user-registry-artifacts.sh,
+  # list_artifacts). build-user-registry-artifacts.sh does not read this key, so
+  # naming one here does not send the build to look for it
+  $yq_cmd '.kept // [] | .[]' < "$keep_path"
 
   return 0
 }
