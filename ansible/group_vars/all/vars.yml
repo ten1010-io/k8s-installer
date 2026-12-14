@@ -211,6 +211,20 @@ internal_network_subnets:
 #  - name: "*"
 #    ip: "172.16.0.254"
 
+# How the dns server of the ki cp nodes serves internal_network_extra_zone.
+#
+# zone makes it the server of the whole zone: the names listed above are
+# answered, and every other name of the zone is answered as not existing. Right
+# for a zone the site keeps for the cluster alone.
+#
+# rpz answers the names listed above and passes every other name of the zone on
+# to ki_cp_dns_server_upstream_servers, as a response policy zone. Right when the
+# zone is the company's own domain (example.com, where mail.example.com and the
+# rest live on the company's dns servers): list only the names of AIPub, such as
+# aip and *.aip, never "*" alone, which would take the whole domain again. Needs
+# upstream servers, which is where the other names are asked
+internal_network_extra_zone_mode: "zone"
+
 ki_cp_ha_mode: true
 ki_cp_ha_mode_vip: null
 # Who tells the network where the vip is.

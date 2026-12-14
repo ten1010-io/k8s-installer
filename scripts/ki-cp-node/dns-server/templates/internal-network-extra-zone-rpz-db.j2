@@ -1,0 +1,21 @@
+$TTL 1D
+@                 IN  SOA     localhost. hostmaster.{{ internal_network_extra_zone }}. (
+                                                0       ; Serial
+                                                1D      ; Refresh
+                                                15M     ; Retry
+                                                1W      ; Expire
+                                                3H )    ; Minimum TTL
+
+;NS Records
+@                 IN  NS      localhost.
+
+;Policy records. The owner is the name asked for, written under the origin of
+;this zone: a query for aip.example.com is answered from aip.example.com.<origin>.
+;A name of the extra zone that is not here is passed on to the forwarders
+{% for record in a_records or [] -%}
+{% if record['name'] == '@' -%}
+{{ internal_network_extra_zone }} IN A {{ record['ip'] }}
+{% else -%}
+{{ record['name'] }}.{{ internal_network_extra_zone }} IN A {{ record['ip'] }}
+{% endif -%}
+{% endfor %}

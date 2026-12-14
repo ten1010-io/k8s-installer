@@ -178,6 +178,7 @@ def main():
     validate_broken_node_group(hostvars_errors, hostvars)
     validate_control_node(hostvars_errors, hostvars)
     validate_ki_cp_ha_mode_vip(hostvars_errors, hostvars)
+    validate_internal_network_extra_zone_mode(hostvars_errors, hostvars)
     validate_internal_network_subnets(hostvars_errors, hostvars)
     validate_k8s_subnets(hostvars_errors, hostvars)
     validate_kernel_cmdline_extra_args(hostvars_errors, hostvars)
@@ -460,6 +461,37 @@ def validate_ki_cp_ha_mode_vip(hostvars_errors: List[HostvarsError], hostvars):
                               str(ki_cp_ha_mode_vip_carrier),
                               "Variable[\"ki_cp_ha_mode_vip_carrier\"] can only be set when value for variable[\"ki_cp_ha_mode\"] is true. There is no vip to carry without it")
         hostvars_errors.append(error)
+
+
+# rpz passes the names of the extra zone it does not list on to the upstream
+# servers. Without upstream servers those names have nowhere to go, and a "*"
+# lists every name, which is the zone taken whole again: both are what the mode
+# is there to avoid, so both are refused rather than rendered
+def validate_internal_network_extra_zone_mode(hostvars_errors: List[HostvarsError], hostvars):
+    lo_hostvars = hostvars["localhost"]
+    if lo_hostvars.get("internal_network_extra_zone_mode", "zone") != "rpz":
+        return
+
+    if not lo_hostvars.get("internal_network_extra_zone"):
+        hostvars_errors.append(HostvarsError(
+            "localhost", ("internal_network_extra_zone_mode",), "rpz",
+            "Variable[\"internal_network_extra_zone_mode\"] is rpz and variable[\"internal_network_extra_zone\"] is not set. There is no zone to serve that way"))
+        return
+
+    if not lo_hostvars.get("ki_cp_dns_server_upstream_servers"):
+        hostvars_errors.append(HostvarsError(
+            "localhost", ("internal_network_extra_zone_mode",), "rpz",
+            "Variable[\"internal_network_extra_zone_mode\"] is rpz and variable[\"ki_cp_dns_server_upstream_servers\"] is empty. rpz asks the upstream servers for every name of the zone it does not list"))
+
+    for i, record in enumerate(lo_hostvars.get("internal_network_extra_zone_a_records") or []):
+        if isinstance(record, dict) and record.get("name") == "*":
+            hostvars_errors.append(HostvarsError(
+                "localhost", ("internal_network_extra_zone_a_records", i, "name"), "*",
+                "A record named \"*\" answers every name of the zone, which internal_network_extra_zone_mode rpz is there not to do. List the names of AIPub (aip, *.aip)"))
+        if isinstance(record, dict) and str(record.get("name", "")).endswith("."):
+            hostvars_errors.append(HostvarsError(
+                "localhost", ("internal_network_extra_zone_a_records", i, "name"), record.get("name"),
+                "A record name ending in \".\" is a name outside the zone, which internal_network_extra_zone_mode rpz can not answer. Give the name relative to the zone (aip, not aip.example.com.)"))
 
 
 def validate_internal_network_subnets(hostvars_errors: List[HostvarsError], hostvars):
@@ -1413,6 +1445,9 @@ class VarsModel(BaseModel):
     internal_network_extra_zone: Optional[
         Annotated[str, StringConstraints(pattern=FQDN_PATTERN)]] = None
     internal_network_extra_zone_a_records: Optional[List[ARecordModel]] = None
+    # Defaulted here as well as in constant-vars.yml, for the vars files of the
+    # tests that predate the line
+    internal_network_extra_zone_mode: Literal["zone", "rpz"] = "zone"
 
     ki_cp_ha_mode: bool
     ki_cp_ha_mode_vip: Optional[IPv4Address] = None
