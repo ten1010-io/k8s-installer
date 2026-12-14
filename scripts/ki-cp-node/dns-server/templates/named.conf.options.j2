@@ -38,4 +38,14 @@ options {
         recursion {{ recursion }};
 
         allow-recursion { any; };
+{%- if response_policy_zone %}
+
+        // Answers the names listed in this zone with the addresses it gives
+        // them and passes every other name on to the forwarders. named.conf.local
+        // declares the zone. break-dnssec: the domain of a company can be
+        // signed, and a client that asks with the DNSSEC bit would otherwise be
+        // given the address the company's servers hold rather than the one
+        // listed here
+        response-policy { zone "{{ response_policy_zone }}"; } break-dnssec yes;
+{%- endif %}
 };

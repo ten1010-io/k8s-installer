@@ -323,6 +323,35 @@ docker 의 apt 저장소 설정(`/etc/apt/sources.list.d`)은 그대로 둡니�
 직접 깔고 저장소를 보지 않습니다. 다만 그 저장소로 `apt upgrade` 를 하면 docker 가 릴리스가 고정한
 버전을 벗어납니다.
 
+=== 회사 도메인의 이름 몇 개만 내부에서 풀기
+
+`internal_network_extra_zone` 은 ki cp 노드의 DNS 서버가 맡는 도메인을 하나 더 둡니다. 기본(`zone`)은 그
+도메인 **전체**를 맡습니다. 적은 이름은 적은 주소로, 적지 않은 이름은 "없음"으로 답합니다. 클러스터만 쓰는
+도메인이면 이것으로 됩니다.
+
+회사 도메인(`example.com`)을 쓰면 문제가 됩니다. 클러스터 안에서는 `mail.example.com` 같은 회사의 다른
+이름까지 우리 DNS 가 가로채서, 메일·문자 서버나 다른 팀 서버에 닿지 못합니다. 그런 사이트는 `rpz` 를
+씁니다. 적은 이름만 내부에서 풀고, 나머지 이름은 `ki_cp_dns_server_upstream_servers`(회사 DNS)에 묻습니다.
+
+[source,yaml]
+----
+# vars.yml
+internal_network_extra_zone: "example.com"
+internal_network_extra_zone_mode: "rpz"
+internal_network_extra_zone_a_records:
+  - name: "aip"
+    ip: "10.0.0.20"
+  - name: "*.aip"
+    ip: "10.0.0.20"
+----
+
+* `rpz` 에서는 AIPub 이름만 적습니다. `"*"` 하나는 도메인 전체를 다시 가로채므로 플레이북이 거부합니다.
+  `"@"`(도메인 자체)는 됩니다.
+* 나머지 이름을 물을 곳이 있어야 하므로 `ki_cp_dns_server_upstream_servers` 가 비어 있으면 거부합니다.
+* 회사 도메인이 DNSSEC 으로 서명돼 있어도 적은 이름은 적은 주소로 답합니다(`break-dnssec yes`).
+* 이미 서 있는 클러스터에서 값을 바꾸면 <<설정 변경 적용>> 이 DNS 서버 설정을 다시 쓰고 다시 읽게
+  합니다. 컨테이너를 다시 만들지 않아 이름 풀이가 끊기지 않습니다.
+
 === 장치를 게스트에게 통과시키기 (vfio-pci)
 
 노드의 PCI 장치를 가상머신에 통째로 넘기려면 그 장치가 부팅 시점에 vfio-pci 에 묶여 있어야
