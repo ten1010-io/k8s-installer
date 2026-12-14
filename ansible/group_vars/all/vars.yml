@@ -219,6 +219,18 @@ multipath_devices: []
 # the new configuration, and the node is put back before the next one is taken
 containerd_device_ownership_from_security_context: false
 
+# How long containerd lets an image pull go with no progress before it gives the
+# pull up, as a duration of hours, minutes and seconds ("30m", "1h", "1h30m").
+# Empty keeps the default of containerd, 5m. A node that pulls an image with a
+# layer of tens of gigabytes (an LLM serving image, say) can go longer than that
+# between two reports of progress, and the pull then fails and starts over from
+# the first byte.
+#
+# Cluster wide like the line above and applied the same way on a cluster that
+# is already running: update-cluster.yml drains the nodes one at a time and
+# restarts their containerd with it
+containerd_image_pull_progress_timeout: ""
+
 internal_network_subnets:
   - "192.168.0.0/24"
 
