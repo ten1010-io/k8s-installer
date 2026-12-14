@@ -488,6 +488,10 @@ def validate_internal_network_extra_zone_mode(hostvars_errors: List[HostvarsErro
             hostvars_errors.append(HostvarsError(
                 "localhost", ("internal_network_extra_zone_a_records", i, "name"), "*",
                 "A record named \"*\" answers every name of the zone, which internal_network_extra_zone_mode rpz is there not to do. List the names of AIPub (aip, *.aip)"))
+        if isinstance(record, dict) and str(record.get("name", "")).endswith("."):
+            hostvars_errors.append(HostvarsError(
+                "localhost", ("internal_network_extra_zone_a_records", i, "name"), record.get("name"),
+                "A record name ending in \".\" is a name outside the zone, which internal_network_extra_zone_mode rpz can not answer. Give the name relative to the zone (aip, not aip.example.com.)"))
 
 
 def validate_internal_network_subnets(hostvars_errors: List[HostvarsError], hostvars):

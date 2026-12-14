@@ -58,7 +58,7 @@ def test_rpz_declares_a_policy_zone_rather_than_the_zone_itself():
     assert 'zone "example.com" {' not in local
     assert 'zone "rpz.example.com" {' in local
     assert "allow-query { none; };" in local
-    assert 'response-policy { zone "rpz.example.com"; } break-dnssec yes;' in options
+    assert 'response-policy { zone "rpz.example.com"; } break-dnssec yes qname-wait-recurse no;' in options
     # Inside the options block, which is the last thing of the file
     assert options.rstrip().endswith("};")
     assert options.index("response-policy") > options.index("allow-recursion")
@@ -121,3 +121,9 @@ def test_zone_keeps_accepting_a_record_for_every_name(hostvars):
              internal_network_extra_zone_a_records=[{"name": "*", "ip": "10.0.0.20"}])
 
     assert_accepted(hostvars)
+
+
+def test_rpz_with_a_name_ending_in_a_dot_is_refused(hostvars):
+    rpz_site(hostvars, internal_network_extra_zone_a_records=RECORDS + [{"name": "aip.example.com.", "ip": "10.0.0.20"}])
+
+    assert_refused(hostvars, naming="internal_network_extra_zone_a_records")

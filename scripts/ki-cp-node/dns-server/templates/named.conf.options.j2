@@ -46,6 +46,6 @@ options {
         // signed, and a client that asks with the DNSSEC bit would otherwise be
         // given the address the company's servers hold rather than the one
         // listed here
-        response-policy { zone "{{ response_policy_zone }}"; } break-dnssec yes;
+        response-policy { zone "{{ response_policy_zone }}"; } break-dnssec yes qname-wait-recurse no;
 {%- endif %}
 };
