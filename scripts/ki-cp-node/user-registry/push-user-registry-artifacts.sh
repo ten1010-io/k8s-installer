@@ -271,18 +271,33 @@ resolve_max_concurrent_pushes() {
 list_artifacts() {
   local artifacts_path=$1
 
-  local tars
-  tars=$(find "$artifacts_path" -name '*.tar' -type f -not -path '*/blobs/*' | sort)
-  local tar
+  local all
+  all=$({ find "$artifacts_path" -name oci-layout -printf '%h\n'
+          find "$artifacts_path" -name '*.tar' -type f -not -path '*/blobs/*'; } | sort)
+
+  # A reference holds no whitespace, and the list is split on it below
+  local path
+  while IFS= read -r path; do
+    [[ $path == *[[:space:]]* ]] &&
+      die "[ERROR] Path[\"${path#"$artifacts_path"/}\"] of the archive holds whitespace, which no reference does"
+  done <<< "$all"
+
+  local -A seen=()
   local ref
-  for tar in $tars; do
-    ref=${tar#"$artifacts_path"/}
-    ref=${ref%.tar}
-    [[ ${ref##*/} == *:?* ]] ||
-      die "[ERROR] File[\"${tar#"$artifacts_path"/}\"] of the archive names no tag. name an image archive <repository>:<tag>.tar, the reference it is pushed to"
+  for path in $all; do
+    ref=${path#"$artifacts_path"/}
+    if [[ -f $path ]]; then
+      ref=${ref%.tar}
+      [[ ${ref##*/} == *:?* ]] ||
+        die "[ERROR] File[\"${path#"$artifacts_path"/}\"] of the archive names no tag. name an image archive <repository>:<tag>.tar, the reference it is pushed to"
+    fi
+    # Two pushed at once to one reference leave whichever finished last
+    [[ -n ${seen[$ref]-} ]] &&
+      die "[ERROR] Reference[\"$ref\"] is in the archive twice, as \"${seen[$ref]}\" and as \"${path#"$artifacts_path"/}\". keep one"
+    seen[$ref]=${path#"$artifacts_path"/}
   done
 
-  { find "$artifacts_path" -name oci-layout -printf '%h\n'; echo "$tars"; } | sed '/^$/d' | sort
+  echo "$all"
 
   return 0
 }
@@ -324,7 +339,7 @@ push_artifacts() {
     [[ ${#failed_refs[@]} -gt 0 ]] && break
 
     ref=${layout#"$artifacts_path"/}
-    ref=${ref%.tar}
+    [[ -f $layout ]] && ref=${ref%.tar}
     msg "[INFO] Pushing artifact[\"$ref\"]"
     # Loopback, and the certificate of the registry is issued for its dns name
     # rather than for an address, so the name it would be verified against is not
