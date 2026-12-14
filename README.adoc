@@ -1716,8 +1716,10 @@ ansible-playbook -i inventory.yml playbooks/push-user-registry-artifacts.yml -e 
 ----
 
 * `build-user-registry-artifacts.sh` 로 만든 아카이브를 풀어 같은 폴더에 넣어도 됩니다. 둘이 함께 올라갑니다.
-* 태그가 없는 이름(`vastdata/csi.tar`)은 레지스트리를 열기 전에 거부합니다. 태그 없이 올리면 `latest` 가
-  되기 때문입니다.
+* 태그가 없는 이름(`vastdata/csi.tar`), 공백이 든 이름, 같은 주소가 두 번 나오는 아카이브는 레지스트리를
+  열기 전에 거부합니다. 태그 없이 올리면 `latest` 가 되기 때문입니다.
+* tar 하나에 이미지 하나입니다. `docker save a b` 처럼 여럿을 담은 파일은 crane 이 거부하므로 이미지마다
+  따로 `docker save` 합니다.
 * 나중에 정리할 때 지워지지 않게 목록 파일의 `kept` 에 같은 이름을 적습니다(`vastdata/csi:v2.5.0`).
   `kept` 는 정리만 읽고, 아카이브를 만드는 도구는 읽지 않습니다.
 

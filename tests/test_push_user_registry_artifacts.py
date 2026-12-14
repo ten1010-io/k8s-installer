@@ -336,3 +336,28 @@ def test_a_tar_inside_a_layout_is_a_blob_of_it_and_not_pushed_alone(node):
 
     assert result.returncode == 0, result.stderr
     assert node.pushed() == ["library/nginx:1.25"]
+
+
+def test_a_reference_in_the_archive_twice_is_refused_before_the_registry_is_opened(node):
+    result = node.run(2, {"vastdata/csi:v1": None, "vastdata/csi:v1.tar": None})
+
+    assert result.returncode == 1
+    assert "twice" in result.stderr
+    assert node.pushed() == []
+    assert node.lines("readonly") == []
+
+
+def test_a_path_with_whitespace_is_refused_before_the_registry_is_opened(node):
+    result = node.run(2, {"vastdata/csi:v1 b:v2.tar": None})
+
+    assert result.returncode == 1
+    assert "whitespace" in result.stderr
+    assert node.pushed() == []
+    assert node.lines("readonly") == []
+
+
+def test_a_layout_whose_tag_ends_in_tar_keeps_it(node):
+    result = node.run(2, {"library/foo:v1.tar-layout": None})
+
+    assert result.returncode == 0, result.stderr
+    assert node.pushed() == ["library/foo:v1.tar-layout"]
