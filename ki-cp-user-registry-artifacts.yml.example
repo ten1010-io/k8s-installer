@@ -42,3 +42,12 @@ images:
 #    to: myapp:v2.1.0
 #  - from: ghcr.io/myorg/charts/myapp:1.4.0
 #    to: charts/myapp:1.4.0
+
+# Images that reach the site as docker save files rather than by a name the
+# build can pull (a vendor's csi driver on a disk, say). They are put into the
+# archive by hand as <repository>:<tag>.tar, beside what the build laid out, and
+# pushed to that reference. Named here as they are served, so that
+# prune-user-registry.yml keeps them; the build does not read this key and does
+# not go looking for them
+#kept:
+#  - vastdata/csi:v2.5.0

@@ -171,6 +171,9 @@ main() {
   local artifacts_path
   artifacts_path="$ki_tmp_root_path"/$SVC_NAME-artifacts
   extract_archive "$artifacts_path"
+  # Before the registry is opened: an image archive named with no tag stops the
+  # run here, with nothing pushed and nothing to put back
+  list_artifacts "$artifacts_path" > /dev/null
 
   # Writable only while this is pushing, and readonly again before it returns.
   # Between those two the registry would take a push from anywhere, and a push
@@ -254,8 +257,39 @@ resolve_max_concurrent_pushes() {
   return 0
 }
 
+# What the archive holds to push, one path a line in the order they are pushed:
+# the oci layouts build-user-registry-artifacts.sh lays out, and the image
+# archives docker save writes, put in by hand as <repository>:<tag>.tar.
+#
+# The second is for an image that reaches the site as a file rather than by a
+# reference build-user-registry-artifacts.sh can pull - the csi driver of a
+# storage vendor handed over on a disk (LGD, 12-04) - which was otherwise pushed
+# by hand, into a registry opened for it and left open. Named by its path like a
+# layout, so where it lands is said by whoever put it there rather than read
+# out of the archive, and with its tag, since one left out would be pushed as
+# latest. A .tar inside a layout is a blob of that layout and is not one of these
+list_artifacts() {
+  local artifacts_path=$1
+
+  local tars
+  tars=$(find "$artifacts_path" -name '*.tar' -type f -not -path '*/blobs/*' | sort)
+  local tar
+  local ref
+  for tar in $tars; do
+    ref=${tar#"$artifacts_path"/}
+    ref=${ref%.tar}
+    [[ ${ref##*/} == *:?* ]] ||
+      die "[ERROR] File[\"${tar#"$artifacts_path"/}\"] of the archive names no tag. name an image archive <repository>:<tag>.tar, the reference it is pushed to"
+  done
+
+  { find "$artifacts_path" -name oci-layout -printf '%h\n'; echo "$tars"; } | sed '/^$/d' | sort
+
+  return 0
+}
+
 # The path of a layout under the artifacts directory is the reference it is
-# pushed to, which is what build-user-registry-artifacts.sh laid it out for.
+# pushed to, which is what build-user-registry-artifacts.sh laid it out for, and
+# so is the path of an image archive less its .tar.
 #
 # Up to ki_cp_user_registry_max_concurrent_pushes pushes run at once. What crane
 # says goes to a file of its own push and is printed when that push ends, so the
@@ -278,7 +312,9 @@ push_artifacts() {
 
   local layout
   local ref
-  for layout in $(find "$artifacts_path" -name oci-layout -printf '%h\n' | sort); do
+  local listed
+  listed=$(list_artifacts "$artifacts_path")
+  for layout in $listed; do
     reap_pushes
     [[ ${#failed_refs[@]} -gt 0 ]] && break
     while [[ ${#pids[@]} -ge $ki_cp_user_registry_max_concurrent_pushes ]]; do
@@ -288,6 +324,7 @@ push_artifacts() {
     [[ ${#failed_refs[@]} -gt 0 ]] && break
 
     ref=${layout#"$artifacts_path"/}
+    ref=${ref%.tar}
     msg "[INFO] Pushing artifact[\"$ref\"]"
     # Loopback, and the certificate of the registry is issued for its dns name
     # rather than for an address, so the name it would be verified against is not
