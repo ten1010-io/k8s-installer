@@ -815,6 +815,24 @@ enable 해 띄웁니다(이미 돌고 있으면 설정을 다시 읽게 합니�
 몇 초에 끝납니다. 비우지 않고 재부팅해도 볼륨은 돌아오지만, SIGTERM 에 끝나지 않는 컨테이너가 있으면
 systemd 가 그것을 90초 기다린 뒤에야 내려갑니다.
 
+=== 큰 이미지의 pull 시간 제한
+
+containerd 는 이미지를 받다가 **5분 동안 진행이 없으면** 그 pull 을 버리고, kubelet 은 처음부터 다시
+받습니다. LLM 서빙 이미지처럼 레이어 하나가 수십 GB 인 이미지는 이 5분을 넘겨 계속 실패할 수 있습니다.
+그런 이미지를 쓰는 사이트는 `vars.yml` 에 늘려 적습니다.
+
+[source,yaml]
+----
+# vars.yml
+containerd_image_pull_progress_timeout: "30m"
+----
+
+* 값은 시·분·초 길이입니다(`30m`, `1h`, `1h30m`, `90s`). 비우면 containerd 기본값(5m)을 그대로 씁니다.
+* 클러스터 전체의 값이라 `vars.yml` 에만 적고, `inventory.yml` 의 노드에 적으면 플레이북이 거부합니다.
+* 이미 서 있는 클러스터에서는 <<설정 변경 적용>> 이 `containerd_device_ownership_from_security_context`
+  와 같이 노드를 **한 대씩 드레인**하고 containerd 를 새 설정으로 재시작한 뒤 되돌립니다. containerd 가 그
+  설정을 그 값으로 읽는지 `containerd config dump` 로 다시 확인합니다.
+
 === ephemeral-storage 전용 디스크
 
 노드의 컨테이너 데이터는 기본적으로 루트 디스크에 쌓입니다. 이미지 하나가 크거나 파드 로그가
@@ -1218,7 +1236,8 @@ ansible-playbook -i inventory.yml playbooks/update-cluster.yml
 스냅샷을 받고, 제어 노드는 쓰기만 하고 재부팅하라고 알립니다. 다른 클래스를 다 적용한 뒤에 하므로
 재부팅은 한 번이고, 재부팅이 실패하면 그 노드를 되돌리고 멈추며 기록은 남기지 않습니다.
 
-노드를 드레인하는 변수가 하나 더 있습니다. `containerd_device_ownership_from_security_context` 가 바뀌면
+노드를 드레인하는 변수가 더 있습니다. `containerd_device_ownership_from_security_context` 나
+`containerd_image_pull_progress_timeout` 이 바뀌면
 (`container_runtime` 클래스) 노드를 **한 대씩 비우고** containerd 를 새 설정으로 재시작한 뒤 되돌립니다.
 노드의 iSCSI initiator 와 multipath 변수(`node_storage` 클래스)는 드레인 없이 그 자리에서 반영하되,
 세션이나 맵이 남은 노드에서 끄는 것은 적용 전에 거부합니다. 둘 다 <<iSCSI 볼륨을 받는 노드>> 를 보세요.

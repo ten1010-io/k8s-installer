@@ -20,6 +20,9 @@ CPU_QUANTITY_PATTERN = r"^([0-9]+m|[0-9]+(\.[0-9]+)?)$"
 EVICTION_THRESHOLD_PATTERN = r"^([0-9]+(\.[0-9]+)?%|[0-9]+[EPTGMK]i)$"
 FILE_MODE_PATTERN = r"^0[0-7]{3}$"
 PCI_DEVICE_ID_PATTERN = r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"
+# Empty, or a go duration of whole hours, minutes and seconds, the larger unit
+# first and not zero in all ("30m", "1h30m", "90s")
+DURATION_OR_EMPTY_PATTERN = r"^$|^(?=[0-9hms]*[1-9])([0-9]+h)?([0-9]+m)?([0-9]+s)?$"
 KERNEL_MODULE_PATTERN = r"^[A-Za-z0-9_-]+$"
 # A key names a file under /proc/sys, so an interface name is part of one
 SYSCTL_KEY_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$"
@@ -165,7 +168,8 @@ def kernel_reads_hugepages_node_format(node_os: dict) -> Optional[bool]:
 # inventory may carry too, and these are the ones where that would be accepted
 # and then not mean anything
 CLUSTER_WIDE_VARS = frozenset({"k8s_kube_proxy_enabled", "kubelet_server_tls_bootstrap",
-                               "containerd_device_ownership_from_security_context"})
+                               "containerd_device_ownership_from_security_context",
+                               "containerd_image_pull_progress_timeout"})
 
 
 def main():
@@ -1521,6 +1525,7 @@ class VarsModel(BaseModel):
     # The same: a property of the cluster, refused on a node by
     # validate_cluster_wide_vars
     containerd_device_ownership_from_security_context: bool
+    containerd_image_pull_progress_timeout: Annotated[str, StringConstraints(pattern=DURATION_OR_EMPTY_PATTERN)]
 
     kubelet_ki_cp_extra_cpu: Annotated[str, StringConstraints(pattern=CPU_QUANTITY_PATTERN)]
     kubelet_ki_cp_extra_memory: Annotated[str, StringConstraints(pattern=STORAGE_SIZE_PATTERN)]
