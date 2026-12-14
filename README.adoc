@@ -349,6 +349,8 @@ internal_network_extra_zone_a_records:
   `"@"`(도메인 자체)는 됩니다.
 * 나머지 이름을 물을 곳이 있어야 하므로 `ki_cp_dns_server_upstream_servers` 가 비어 있으면 거부합니다.
 * 회사 도메인이 DNSSEC 으로 서명돼 있어도 적은 이름은 적은 주소로 답합니다(`break-dnssec yes`).
+* 적은 이름은 회사 DNS 에 묻지 않고 바로 답합니다(`qname-wait-recurse no`). 회사 DNS 가 죽어도 AIPub 이름은 풀립니다.
+* 레코드 이름은 zone 기준 상대 이름으로 적습니다(`aip`). 점으로 끝나는 이름은 거부합니다. zone 모드에 있던 `ns1.<zone>` 은 rpz 모드에서 답하지 않습니다.
 * 이미 서 있는 클러스터에서 값을 바꾸면 <<설정 변경 적용>> 이 DNS 서버 설정을 다시 쓰고 다시 읽게
   합니다. 컨테이너를 다시 만들지 않아 이름 풀이가 끊기지 않습니다.
 
