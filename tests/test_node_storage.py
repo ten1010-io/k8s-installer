@@ -13,6 +13,7 @@ measured on one. See docs/impl-notes.adoc
 import subprocess
 import sys
 
+import pytest
 import yaml
 from jinja2 import Environment, FileSystemLoader
 
@@ -418,3 +419,73 @@ def test_the_containerd_setting_is_rendered_into_the_cri_runtime_table():
     assert table < key < nested
     between = on[table + len('[plugins."io.containerd.cri.v1.runtime"]\n'):key]
     assert all(line.strip().startswith("#") for line in between.splitlines() if line.strip()), between
+
+
+def test_the_containerd_configuration_of_a_cluster_that_leaves_the_pull_timeout_empty_is_unchanged():
+    """Empty renders nothing, so a node of a cluster that never set it holds the
+    file it held before the variable existed and taking the release restarts
+    nothing for it."""
+    empty = containerd_config(containerd_image_pull_progress_timeout="")
+
+    assert empty == containerd_config()
+    assert "image_pull_progress_timeout" not in empty
+
+
+def test_the_pull_timeout_is_rendered_into_the_cri_images_table():
+    """Under the table of the cri images plugin and before pinned_images, the
+    table nested in it: a key after that header would be pinned_images'."""
+    on = containerd_config(containerd_image_pull_progress_timeout="30m")
+
+    table = on.index('[plugins."io.containerd.cri.v1.images"]\n')
+    key = on.index('    image_pull_progress_timeout = "30m"\n')
+    nested = on.index('[plugins."io.containerd.cri.v1.images".pinned_images]')
+    assert table < key < nested
+    between = on[table + len('[plugins."io.containerd.cri.v1.images"]\n'):key]
+    assert all(line.strip().startswith("#") for line in between.splitlines() if line.strip()), between
+
+
+@pytest.mark.parametrize("value", ["30m", "1h", "1h30m", "90s", "2h0m0s"])
+def test_a_pull_timeout_of_hours_minutes_and_seconds_is_accepted(hostvars, value):
+    for node in hostvars.values():
+        node["containerd_image_pull_progress_timeout"] = value
+
+    assert_accepted(hostvars)
+
+
+@pytest.mark.parametrize("value", ["30", "0s", "0m", "1d", "30 m", "m", "30m1h", "1.5h", "-1m"])
+def test_a_pull_timeout_that_is_no_duration_containerd_takes_is_refused(hostvars, value):
+    for node in hostvars.values():
+        node["containerd_image_pull_progress_timeout"] = value
+
+    assert_refused(hostvars, naming="containerd_image_pull_progress_timeout")
+
+
+def test_the_pull_timeout_set_on_a_node_is_refused(hostvars, tmp_path):
+    ansible = tmp_path / "ansible"
+    (ansible / "group_vars" / "all").mkdir(parents=True)
+    (ansible / "group_vars" / "all" / "vars.yml").write_text("{}\n", encoding="utf-8")
+    (ansible / "inventory.yml").write_text(
+        "all:\n  hosts:\n    node2:\n      containerd_image_pull_progress_timeout: 30m\n",
+        encoding="utf-8")
+    hostvars["localhost"]["ki_opt_ansible_path"] = str(ansible)
+
+    assert_refused(hostvars, naming="containerd_image_pull_progress_timeout")
+
+
+def test_the_pull_timeout_is_a_drain_of_every_node(hostvars):
+    record_as_applied(hostvars)
+    for node in hostvars.values():
+        node["containerd_image_pull_progress_timeout"] = "30m"
+
+    result = diff(hostvars)
+
+    assert sorted(changed(result, "container_runtime")) == [
+        ("node1", "containerd_image_pull_progress_timeout"),
+        ("node2", "containerd_image_pull_progress_timeout")]
+
+
+def test_a_cluster_from_before_the_pull_timeout_existed_has_nothing_to_apply(hostvars):
+    record_as_applied(hostvars)
+    forget(hostvars, "containerd_image_pull_progress_timeout")
+
+    assert all(not changes for changes in diff(hostvars)["changes"].values())

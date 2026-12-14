@@ -4,6 +4,14 @@ version = 4
 [plugins]
 
   [plugins."io.containerd.cri.v1.images"]
+{%- if containerd_image_pull_progress_timeout | default('') %}
+    # How long a pull may go without progress before containerd gives it up. An
+    # image with a layer of tens of gigabytes can go longer than the default 5m
+    # between two reports and is then pulled again from its first byte. Written
+    # only when it is set, so that a node of a cluster that never set it holds
+    # the file it always held
+    image_pull_progress_timeout = "{{ containerd_image_pull_progress_timeout }}"
+{%- endif %}
 
     # The sandbox image, which containerd pulls itself for every pod rather than
     # being told about it by kubelet. Named here as a pinned image, which is where

@@ -406,6 +406,7 @@ multipath_defaults: {}
 multipath_overrides: {}
 multipath_devices: []
 containerd_device_ownership_from_security_context: false
+containerd_image_pull_progress_timeout: ""
 
 # The pci devices of a node to bind to vfio-pci, as vendor:device, set per node
 # in inventory.yml. Empty leaves the node alone: neither the bootloader nor the
@@ -812,6 +813,7 @@ ki_var_classes:
   # and is not for
   container_runtime:
     - containerd_device_ownership_from_security_context
+    - containerd_image_pull_progress_timeout
   # Read by the kernel as the node boots, so writing it onto the node is not
   # applying it. Applied by writing what the node has to boot with and then
   # rebooting the node for it, one node at a time and the way reboot-nodes.yml
