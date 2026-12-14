@@ -234,6 +234,12 @@ get_kept_refs() {
     echo "$repo_and_tag"
   done
 
+  # References kept as they are served, with nothing to pull them from: the
+  # image archives put into an archive by hand (push-user-registry-artifacts.sh,
+  # list_artifacts). build-user-registry-artifacts.sh does not read this key, so
+  # naming one here does not send the build to look for it
+  $yq_cmd '.kept // [] | .[]' < "$keep_path"
+
   return 0
 }
 

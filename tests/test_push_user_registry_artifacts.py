@@ -116,7 +116,12 @@ class Node:
         """artifacts: name -> None, "fail" or "slow"."""
         stage = self.root / "stage" / "ki-cp-user-registry-artifacts"
         for name, mark in artifacts.items():
-            (stage / name).mkdir(parents=True)
+            if name.endswith(".tar"):
+                # an image archive of docker save, put in by hand
+                (stage / name).parent.mkdir(parents=True, exist_ok=True)
+                (stage / name).write_text("docker save")
+                continue
+            (stage / name).mkdir(parents=True, exist_ok=True)
             (stage / name / "oci-layout").write_text("{}")
             if mark:
                 (stage / name / mark).write_text("")
@@ -298,3 +303,36 @@ def test_the_output_of_the_pushes_is_kept_under_the_directory_of_the_installer(n
 
     assert result.returncode == 0, result.stderr
     assert list((node.root / "tmp").iterdir()) == []
+
+
+def test_an_image_archive_is_pushed_to_the_reference_its_path_names(node):
+    """docker save files, named <repository>:<tag>.tar, beside the layouts: the
+    csi images of a storage vendor that reached LGD on a disk (12-04)."""
+    result = node.run(2, {"library/nginx:1.25": None, "vastdata/csi:v2.5.0.tar": None,
+                          "vastdata/csi-provisioner:v5.1.0.tar": None})
+
+    assert result.returncode == 0, result.stderr
+    assert sorted(node.pushed()) == ["library/nginx:1.25", "vastdata/csi-provisioner:v5.1.0",
+                                     "vastdata/csi:v2.5.0"]
+    assert node.lines("readonly") == ["false", "true"]
+
+
+def test_an_image_archive_named_with_no_tag_is_refused_before_the_registry_is_opened(node):
+    result = node.run(2, {"library/nginx:1.25": None, "vastdata/csi.tar": None})
+
+    assert result.returncode == 1
+    assert "vastdata/csi.tar" in result.stderr
+    assert "names no tag" in result.stderr
+    assert node.pushed() == []
+    assert node.lines("readonly") == []
+
+
+def test_a_tar_inside_a_layout_is_a_blob_of_it_and_not_pushed_alone(node):
+    blob = node.root / "stage" / "ki-cp-user-registry-artifacts" / "library" / "nginx:1.25" / "blobs" / "sha256"
+    blob.mkdir(parents=True)
+    (blob / "layer.tar").write_text("")
+
+    result = node.run(2, {"library/nginx:1.25": None})
+
+    assert result.returncode == 0, result.stderr
+    assert node.pushed() == ["library/nginx:1.25"]
