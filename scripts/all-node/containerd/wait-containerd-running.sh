@@ -138,9 +138,11 @@ require_device_ownership_as_declared() {
 }
 
 # crictl info does not carry the settings of the image service, so this one is
-# read from the configuration containerd says it runs with. containerd writes
-# the duration back in its own form (30m as 30m0s), so both sides are compared
-# in seconds. Empty leaves the default of containerd, which is not checked
+# read from containerd config dump: the configuration containerd reads, from the
+# files it was just restarted with, rather than one asked of the running daemon.
+# Its own default prints as 5m0s where a site may write 5m, so both sides are
+# compared in seconds, and a value neither side can read in seconds fails.
+# Empty leaves the default of containerd, which is not checked
 require_image_pull_progress_timeout_as_declared() {
   local want
   want=$($yq_cmd '.containerd_image_pull_progress_timeout // ""' < "$vars_path")
@@ -149,7 +151,9 @@ require_image_pull_progress_timeout_as_declared() {
   local got
   got=$(containerd config dump 2>/dev/null | grep -oP "^\s*image_pull_progress_timeout\s*=\s*['\"]\K[^'\"]+" | head -1) || true
 
-  [[ -n $got && $(duration_to_seconds "$got") = $(duration_to_seconds "$want") ]] ||
+  local got_seconds
+  got_seconds=$(duration_to_seconds "$got")
+  [[ -n $got_seconds && $got_seconds = $(duration_to_seconds "$want") ]] ||
     die "[ERROR] containerd of this node runs with image_pull_progress_timeout[${got:-unknown}] and variable[\"containerd_image_pull_progress_timeout\"] is $want"
 
   msg "[INFO] containerd of this node runs with image_pull_progress_timeout[$got]"
