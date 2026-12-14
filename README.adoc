@@ -831,7 +831,7 @@ containerd_image_pull_progress_timeout: "30m"
 * 클러스터 전체의 값이라 `vars.yml` 에만 적고, `inventory.yml` 의 노드에 적으면 플레이북이 거부합니다.
 * 이미 서 있는 클러스터에서는 <<설정 변경 적용>> 이 `containerd_device_ownership_from_security_context`
   와 같이 노드를 **한 대씩 드레인**하고 containerd 를 새 설정으로 재시작한 뒤 되돌립니다. containerd 가 그
-  값으로 돌고 있는지 `containerd config dump` 로 다시 읽어 확인합니다.
+  설정을 그 값으로 읽는지 `containerd config dump` 로 다시 확인합니다.
 
 === ephemeral-storage 전용 디스크
 
