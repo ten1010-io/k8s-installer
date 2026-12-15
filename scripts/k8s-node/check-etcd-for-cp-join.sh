@@ -118,9 +118,11 @@ main() {
 
   local exit_code=0
   local members
-  members=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>&1) || exit_code=$?
+  members=$(list_members) || exit_code=$?
   [[ $exit_code != 0 ]] &&
     die "[ERROR] Failed to list the etcd members of this cluster:\n$members"
+  $yq_cmd -p json '.members' <<< "$members" > /dev/null 2>&1 ||
+    die "[ERROR] etcdctl listed the etcd members as something that is not json:\n$members"
 
   local refusals=""
   local found
@@ -167,8 +169,23 @@ main() {
   return 0
 }
 
+# The member list as json on stdout, and what etcdctl said on stderr only when
+# it failed. A warning beside a list that came back would otherwise be parsed as
+# part of it
+list_members() {
+  local output
+  output=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>/dev/null) && {
+    echo "$output"
+    return 0
+  }
+  $etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>&1
+  return 1
+}
+
 # The address kubeadm gives the etcd of a control plane node it joins: the
-# advertise address of the node and the peer port
+# advertise address of the node and the peer port. 2380 is the peer port of
+# kubeadm and nothing in this installer changes it; a site that moved it with
+# k8s_etcd_extra_args would have members this does not find
 to_peer_url() {
   local ip=$1
 

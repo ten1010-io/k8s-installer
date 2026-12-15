@@ -159,7 +159,8 @@
         # The etcd member kubeadm added before the join failed, if it is a
         # learner or never started, taken out on a node that stays. The script
         # says what it found and exits 0, and failed_when keeps a node that can
-        # not be reached from replacing the failure of the join with its own.
+        # not be reached from replacing the failure of the join with its own,
+        # and ignore_unreachable the same for a node that does not answer at all.
         # See scripts/k8s-node/remove-etcd-member-of-failed-join.sh
         - name: Execute remove-etcd-member-of-failed-join.sh
           shell: >-
@@ -168,6 +169,7 @@
           delegate_to: "{{ ki_standing_k8s_cp_nodes | first }}"
           register: etcd_cleanup_result
           failed_when: false
+          ignore_unreachable: true
 
         - name: Stop the run
           fail:
