@@ -41,8 +41,26 @@
           delegate_to: "{{ item }}"
           loop: "{{ ki_cp_ihs }}"
 
+        # etcd is written again only for its own arguments. Written for anything
+        # else, kubeadm restarts it and copies its data even when its manifest
+        # comes out the same, and with one control plane node the apiserver is
+        # gone while it does (update-k8s-cp-config.sh says more). Decided per node
+        # from what changed since that node last recorded what it applied. A node
+        # filed as unfinished (no variable name) is one a run before stopped on,
+        # perhaps half way through new etcd arguments, so etcd is written for it
+        # too: what it holds is not known, and putting back what the record says
+        # is what unfinished is for
         - name: Execute update-k8s-cp-config.sh
-          shell: "sudo {{ ki_opt_scripts_path }}/k8s-node/update-k8s-cp-config.sh {{ vars_path_arg }}"
+          shell: >-
+            sudo {{ ki_opt_scripts_path }}/k8s-node/update-k8s-cp-config.sh {{ vars_path_arg }}
+            {{ '--etcd' if etcd_changed | bool else '' }}
+          vars:
+            etcd_changed: >-
+              {{ hostvars['localhost']['ki_var_changes']['control_plane']
+                 | selectattr('ih', 'equalto', inventory_hostname)
+                 | map(attribute='name')
+                 | select('in', ['k8s_etcd_extra_args', none])
+                 | list | length > 0 }}
           when: control_plane_changed | bool
 
         # Not conditioned on the manifests having been left alone. Writing them

@@ -4,23 +4,26 @@ SCRIPT_DIR_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)
 
 print_usage() {
   cat <<EOF
-Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--vars-path path]
+Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--vars-path path] [--etcd]
 Available options:
 -h, --help      Print this help and exit
 -v, --verbose   Print script debug info
 --vars-path     File path
+--etcd          Write the etcd manifest of this node as well, which restarts etcd
 EOF
   exit
 }
 
 parse_params() {
   vars_path=""
+  etcd_upgrade="false"
 
   while :; do
     case "${1-}" in
     -h | --help) print_usage ;;
     -v | --verbose) set -x ;;
     --no-color) NO_COLOR=1 ;;
+    --etcd) etcd_upgrade="true" ;;
     --vars-path)
       [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
       vars_path="${2-}"
@@ -99,9 +102,13 @@ main() {
   validate_ki_opt_directory
 
   ki_etc_kubeadm_path=$($yq_cmd '.ki_etc_kubeadm_path' < "$vars_path")
+  # Where kubeadm puts what it backs up before it replaces a component. Not
+  # something kubeadm lets be changed
+  kubeadm_tmp_path="/etc/kubernetes/tmp"
 
   rewrite_control_plane
   wait_apiserver_ready
+  remove_etcd_backups
 
   return 0
 }
@@ -117,14 +124,63 @@ main() {
 # is a second thing happening under one word. renew-certs.yml is where that is
 # asked for.
 #
+# etcd is left alone unless --etcd says otherwise. It is on by default for this
+# phase, and then kubeadm replaces the etcd static pod whenever it replaces the
+# apiserver, even when the etcd manifest comes out the same ("Current and new
+# manifests of etcd are equal, but kube-apiserver will be upgraded"): etcd is down
+# for about 25 seconds, and the whole of its data directory is copied first.
+# Where the etcd manifest on disk is not the one kubeadm would write, kubeadm
+# waits minutes for etcd to come back changed, and with one control plane node
+# the apiserver is gone for all of that (12-08, the test cluster: 2 minutes 43
+# seconds, issue #57). The one change that has to reach etcd is
+# k8s_etcd_extra_args: apply-control-plane-changes.yml passes --etcd for that,
+# and for a node a run before stopped on.
+#
 # The patches directory is the one kubeadm was given at init and at join, so a
 # release that starts patching a control plane component is not left out here
 rewrite_control_plane() {
+  etcd_backups_before=$(list_etcd_backups)
+
   msg "[INFO] Writing the control plane manifests of this node from the configuration of the cluster"
+  [[ "$etcd_upgrade" == "true" ]] &&
+    msg "[INFO] Writing the etcd manifest as well, which restarts etcd on this node"
   kubeadm upgrade node phase control-plane \
       --certificate-renewal=false \
+      --etcd-upgrade="$etcd_upgrade" \
       --patches "$ki_etc_kubeadm_path""/patches" ||
     die "[ERROR] Failed to write the control plane manifests of this node"
+
+  return 0
+}
+
+# kubeadm copies the whole etcd data directory before it replaces etcd and never
+# takes the copy away, so every run that wrote etcd left one more behind (400M
+# each on the test cluster). Only the copies this run made go, and only once the
+# apiserver is serving again: etcd came up on the new manifest by then, so the
+# copy is of a member that has moved on, and a member of more than one would be
+# brought up to date from the others rather than from it. A run that failed
+# stops before here and leaves its copy where kubeadm put it, for whoever looks
+# into it. Copies another run or a person made are not this script's to judge
+list_etcd_backups() {
+  # kubeadm makes the directory the first time it backs something up, so on a
+  # node it has never done that on there is nothing to list
+  [[ -d "$kubeadm_tmp_path" ]] || return 0
+
+  find "$kubeadm_tmp_path" -mindepth 1 -maxdepth 1 -type d -name 'kubeadm-backup-etcd-*' 2>/dev/null | sort
+}
+
+remove_etcd_backups() {
+  local made
+  local path
+
+  made=$(comm -13 <(echo "$etcd_backups_before") <(list_etcd_backups))
+  [[ -z "$made" ]] && return 0
+
+  while IFS= read -r path; do
+    msg "[INFO] Removing directory[\"$path\"], the copy of the etcd data kubeadm made before it replaced etcd"
+    rm -rf -- "$path" ||
+      die "[ERROR] Failed to remove directory[\"$path\"]"
+  done <<<"$made"
 
   return 0
 }
