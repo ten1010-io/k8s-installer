@@ -115,8 +115,8 @@ main() {
 
   local exit_code=0
   local members
-  members=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>&1) || exit_code=$?
-  if [[ $exit_code != 0 ]]; then
+  members=$(list_members) || exit_code=$?
+  if [[ $exit_code != 0 ]] || ! $yq_cmd -p json '.members' <<< "$members" > /dev/null 2>&1; then
     msg "[WARN] Could not list the etcd members to look for one at $peer_url:\n$members"
     return 0
   fi
@@ -149,6 +149,17 @@ main() {
   msg "[INFO] Took out etcd member $id at $peer_url, which the failed join left $( [[ $learner == "true" ]] && echo "as a learner" || echo "unstarted" )"
 
   return 0
+}
+
+# See check-etcd-for-cp-join.sh for both
+list_members() {
+  local output
+  output=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>/dev/null) && {
+    echo "$output"
+    return 0
+  }
+  $etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>&1
+  return 1
 }
 
 to_peer_url() {
