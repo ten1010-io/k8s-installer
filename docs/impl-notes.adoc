@@ -2888,11 +2888,25 @@ apiserver 인자는 다릅니다. 지금 도는 apiserver 가 무엇을 들고 �
 상황이라 절차도 같습니다 — 모든 ki cp 노드의 로드밸런서에서 빼고, 다시 쓰고, 그 노드의
 apiserver 가 다시 답할 때까지 기다린 뒤 넣고, 그러고 나서 다음 노드입니다.
 
-이 phase 는 apiserver 만 쓰지 않습니다. 컨트롤 플레인 정적 파드를 전부 — etcd 를 포함해 —
-다시 쓰고, 내용이 같은 것은 kubelet 이 컨테이너를 건드리지 않아 그대로 지나갑니다. 그래서
-apiserver 인자만 바뀌면 etcd 는 재시작되지 않지만, 재시작될 수 있는 자리라는 것은 알고
-있어야 합니다. 같은 이유로 바뀐 것이 없으면 세 노드를 도는 데 2분 20초가 들고 apiserver 는
-한 번도 재시작되지 않습니다.
+이 phase 는 기본으로 apiserver 만 쓰지 않습니다. 컨트롤 플레인 정적 파드를 전부 — etcd 를
+포함해 — 다시 쓰고, 내용이 같은 것은 그대로 지나갑니다. 바뀐 것이 없으면 세 노드를 도는 데
+2분 20초가 들고 apiserver 는 한 번도 재시작되지 않습니다.
+
+**etcd 만은 예외였습니다** (12-08 실측, #57). apiserver 가 바뀌면 kubeadm 은 etcd 매니페스트가
+같아도 `Current and new manifests of etcd are equal, but kube-apiserver will be upgraded` 를 찍고
+etcd 를 갈아끼웁니다. 그 전에 etcd 데이터 디렉토리 전체를 `/etc/kubernetes/tmp/kubeadm-backup-etcd-<시각>`
+에 복사하고 지우지 않습니다. CP 1대에서 apiserver 인자 하나에 etcd 가 25초 내려갔고 실행마다
+400M 이 쌓였으며, 디스크의 etcd 매니페스트가 kubeadm 이 쓸 것과 다르면 kubeadm 이 etcd 가 바뀌기를
+기다리는 동안 API 가 2분 43초 끊겼습니다. 그래서 `update-k8s-cp-config.sh` 는 `--etcd-upgrade=false`
+로 부르고, `apply-control-plane-changes.yml` 이 그 노드의 `k8s_etcd_extra_args` 가 바뀌었을 때와
+앞 실행이 그 노드에서 멈췄을 때(unfinished)만 `--etcd` 를 넘깁니다. 바뀌었는지는 diff-applied-vars
+가 노드의 `applied-vars.yml` 과 비교한 것을 그대로 씁니다. etcd 를 쓴 실행은 apiserver 가 다시
+답한 뒤 **자기가 만든** `kubeadm-backup-etcd-*` 만 지웁니다 — etcd 가 새 매니페스트로 떠 있으면
+그 복사본은 이미 지나간 멤버의 것이고, CP 가 여럿이면 멤버는 그것이 아니라 다른 멤버에게서
+따라잡습니다. 실패한 실행은 거기까지 가지 않으므로 복사본이 남습니다.
+
+이 phase 가 etcd 를 쓰지 않으므로, 옛 판에서 넘어왔거나 손으로 고친 etcd 매니페스트는 이 경로로
+kubeadm 것에 맞춰지지 않습니다. 그것은 다음 클러스터 업그레이드가 맞춥니다.
 
 etcd 를 포함한다는 것은 `k8s_etcd_extra_args` 가 열리면서 재 봐야 하는 값이 되었고, 실기에서
 확인했습니다 (kubeadm v1.36.4, 단일 노드). `k8s_etcd_extra_args` 하나만 바꾸고 이 phase 를
@@ -2900,8 +2914,8 @@ etcd 를 포함한다는 것은 `k8s_etcd_extra_args` 가 열리면서 재 봐�
 `--quota-backend-bytes` 가 실제로 들어가며, 나머지 셋에 대해서는
 `Current and new manifests ... are equal, skipping upgrade` 로 지나갑니다. **그러니
 `k8s_etcd_extra_args` 의 변경도 이 방문 안에서 그 노드에 닿습니다** — 다음 업그레이드까지 설정에만
-있고 도는 것에는 없는 간격은 없습니다. `--etcd-upgrade` 가 기본으로 켜져 있고
-`update-k8s-cp-config.sh` 는 그것을 끄지 않기 때문입니다.
+있고 도는 것에는 없는 간격은 없습니다. 그 노드의 `k8s_etcd_extra_args` 가 바뀌었을 때는
+`apply-control-plane-changes.yml` 이 `--etcd` 를 넘기기 때문입니다.
 
 대신 **etcd 인자 변경은 그 노드의 컨트롤 플레인을 통째로 한 번 흔듭니다.** 측정한 순서입니다:
 etcd 가 내려가고 → 그 노드의 apiserver 는 `--etcd-servers=https://127.0.0.1:2379` 로 자기 노드
