@@ -156,12 +156,30 @@
           shell: "rm -f {{ ki_tmp_join_credentials_src_path }}"
           delegate_to: localhost
 
+        # The etcd member kubeadm added before the join failed, if it is a
+        # learner or never started, taken out on a node that stays. The script
+        # says what it found and exits 0, and failed_when keeps a node that can
+        # not be reached from replacing the failure of the join with its own.
+        # See scripts/k8s-node/remove-etcd-member-of-failed-join.sh
+        - name: Execute remove-etcd-member-of-failed-join.sh
+          shell: >-
+            sudo {{ ki_opt_scripts_path }}/k8s-node/remove-etcd-member-of-failed-join.sh {{ vars_path_arg }}
+            --peer-ip {{ internal_network_interfaces[0]['ip'] }}
+          delegate_to: "{{ ki_standing_k8s_cp_nodes | first }}"
+          register: etcd_cleanup_result
+          failed_when: false
+
         - name: Stop the run
           fail:
-            msg: >-
+            msg: |-
               Joining the k8s control plane node failed, see the failed task
               above. The join credentials were deleted from every node and from
-              this node
+              this node.
+
+              Etcd: {{ (etcd_cleanup_result.stderr | default('') | trim) or (etcd_cleanup_result.msg | default('not asked')) }}
+
+              Take the node out with remove-node.yml -e node={{ inventory_hostname }}
+              before adding it again
 
       always:
         - name: Delete temporary join-credentials.yml file

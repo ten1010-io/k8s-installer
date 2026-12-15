@@ -24,6 +24,11 @@
 
 - import_playbook: tasks/check-node-state.yml
 
+# A control plane node joins by kubeadm adding an etcd member, so the members
+# already there are asked whether they can take one, while the node is still
+# untouched. See tasks/check-etcd-for-cp-join.yml
+- import_playbook: tasks/check-etcd-for-cp-join.yml
+
 # After the checks of the node itself and before anything is written to it. A
 # kubelet_reserved_system_cpus the machine can not take is a kubelet that does
 # not start, which is found out here rather than by the join that waits on it.
