@@ -1,0 +1,37 @@
+# Asks etcd, on a control plane node that stays, whether it can take the control
+# plane nodes this add-node run joins, before anything is built on them. See
+# scripts/k8s-node/check-etcd-for-cp-join.sh for what it refuses and why.
+#
+# After check-node-state.yml, which already refuses an etcd alarm, and while
+# rebooting and installing are still ahead: a cluster that refuses the member
+# is found out before the node has been taken through an hour of building.
+#
+# Each node is named by the address kubeadm gives its etcd, the first internal
+# network address gather-facts.yml found on it. A run with no control plane node
+# to join skips the play on every host
+- hosts: k8s_node:!broken_node
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    vars_path_arg: "--vars-path {{ ki_tmp_vars_path }}"
+  tasks:
+    - when:
+        - ki_target_k8s_cp_nodes | length > 0
+        - inventory_hostname == ki_standing_k8s_cp_nodes | first
+      block:
+        - name: Execute check-etcd-for-cp-join.sh
+          shell: >-
+            sudo {{ ki_opt_scripts_path }}/k8s-node/check-etcd-for-cp-join.sh {{ vars_path_arg }}
+            {% for ih in ki_target_k8s_cp_nodes %}--peer-ip {{ hostvars[ih]['internal_network_interfaces'][0]['ip'] }} {% endfor %}
+          register: shell_result
+
+        # The member count and the warning of an even one are said on stderr
+        # by a script that succeeded, which a shell task keeps to itself
+        - name: Report what etcd said
+          debug:
+            msg: "{{ shell_result.stderr_lines }}"
+          when: shell_result.stderr | trim | length > 0
+
+        - name: "Remove temporary variable[\"shell_result\"]"
+          set_fact:
+            shell_result: null
