@@ -171,6 +171,19 @@
           failed_when: false
           ignore_unreachable: true
 
+        # kubeadm writes the etcd manifest of the node before it waits for the
+        # member to start, so a join that fails there leaves the manifest of a
+        # member that is now gone. backup-etcd.sh tells a node that is being
+        # removed and holds no etcd by that manifest, and with it left the
+        # remove-node.yml this run sends the operator to asks the node for a
+        # quorum it can not have and stops. Taken away only when the node is
+        # known to hold no member, and kubelet then stops the etcd it started
+        - name: "Delete the etcd manifest the failed join left on the node[\"{{ inventory_hostname }}\"]"
+          shell: "sudo rm -f {{ k8s_manifests_path }}/etcd.yaml"
+          when: (etcd_cleanup_result.stdout | default('') | trim) in ['removed', 'absent']
+          failed_when: false
+          ignore_unreachable: true
+
         - name: Stop the run
           fail:
             msg: |-

@@ -102,7 +102,10 @@ etcdctl_cmd=""
 # that crash loops on a node the cluster still lists.
 #
 # Says what it did and exits 0 whatever it found, since it runs where a join has
-# already failed and it is that failure the run stops on
+# already failed and it is that failure the run stops on. What it said is on
+# stderr; stdout is one word for add-k8s-node.yml to act on: removed or absent
+# when the node holds no etcd member now, kept when its started member was left,
+# unknown when etcd could not be asked or the removal failed
 main() {
   require_file_exists "$vars_path"
   import_ki_opt_vars
@@ -118,6 +121,7 @@ main() {
   members=$(list_members) || exit_code=$?
   if [[ $exit_code != 0 ]] || ! $yq_cmd -p json '.members' <<< "$members" > /dev/null 2>&1; then
     msg "[WARN] Could not list the etcd members to look for one at $peer_url:\n$members"
+    echo "unknown"
     return 0
   fi
 
@@ -125,6 +129,7 @@ main() {
   member=$(PEER_URL="$peer_url" $yq_cmd -p json -o json -I0 '.members[] | select(.peerURLs | any_c(. == strenv(PEER_URL)))' <<< "$members")
   if [[ -z $member ]]; then
     msg "[INFO] Etcd has no member at $peer_url; the join failed before it added one"
+    echo "absent"
     return 0
   fi
 
@@ -135,6 +140,7 @@ main() {
 
   if [[ $learner != "true" && -n $name ]]; then
     msg "[WARN] Etcd member $id ($name) at $peer_url started and votes, so it is left in. Take the node out with remove-node.yml, which removes the member with it, before adding it again"
+    echo "kept"
     return 0
   fi
 
@@ -143,10 +149,12 @@ main() {
   output=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s member remove "$id" 2>&1) || exit_code=$?
   if [[ $exit_code != 0 ]]; then
     msg "[WARN] Failed to take out etcd member $id at $peer_url, which the failed join left:\n$output"
+    echo "unknown"
     return 0
   fi
 
   msg "[INFO] Took out etcd member $id at $peer_url, which the failed join left $( [[ $learner == "true" ]] && echo "as a learner" || echo "unstarted" )"
+  echo "removed"
 
   return 0
 }
