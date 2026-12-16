@@ -960,7 +960,7 @@ how_to_reset_first() {
   msg+=" the images and containers it holds:"
 
   if [[ $playbook = "add-node" ]]; then
-    msg+=" run remove-node.yml -e node=$inventory_hostname and then add-node.yml again."
+    msg+=" run remove-node.yml -e node=$inventory_hostname -e unjoined=, which resets the node only once the cluster has said that it does not hold it, and then add-node.yml -e node=$inventory_hostname again."
   else
     msg+=" run reset-cluster.yml -e sdfc= and then setup-cluster.yml again."
   fi

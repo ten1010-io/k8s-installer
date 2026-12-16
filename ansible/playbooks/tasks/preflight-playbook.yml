@@ -49,6 +49,46 @@
       set_fact:
         ki_force_drain: "{{ force_drain is defined }}"
 
+    # unjoined makes remove-node take only a node that never made it into the
+    # cluster: one an add-node run left half built, which the next add-node
+    # refuses because it already holds containerd, docker or kubelet. The node is
+    # reset as remove-node always resets it, after check-unjoined-node.yml has
+    # made sure that the cluster does not hold it, so that a mistyped name can
+    # not take a member out. Switched on and refused the way force_drain is
+    - name: Validate variable[\"unjoined\"]
+      fail:
+        msg: >-
+          Variable["unjoined"] is only taken by remove-node, which uses it to reset a
+          node that an add-node run left half built
+      when:
+        - unjoined is defined
+        - playbook != "remove-node"
+
+    - name: Validate variable[\"unjoined\"]
+      fail:
+        msg: >-
+          Variable["unjoined"] is given as "{{ unjoined }}". It is switched on by being
+          given at all: pass it as -e unjoined= to reset a node the cluster does not hold,
+          and leave it out to remove a node of the cluster
+      when:
+        - unjoined is defined
+        - unjoined | default('', true) | string | length > 0
+
+    # A node the cluster does not hold has no pods to drain, so somebody who
+    # asked for both has the wrong node in mind for one of them
+    - name: Validate variable[\"unjoined\"]
+      fail:
+        msg: >-
+          Variables["unjoined"] and ["force_drain"] can not be given together. unjoined
+          takes only a node the cluster does not hold, which has no pods to drain
+      when:
+        - unjoined is defined
+        - force_drain is defined
+
+    - name: Set_fact variable[\"ki_unjoined\"]
+      set_fact:
+        ki_unjoined: "{{ unjoined is defined }}"
+
     - name: Set_fact variable[\"skip_resetting_vars_file\"]
       set_fact:
         skip_resetting_vars_file: ""
