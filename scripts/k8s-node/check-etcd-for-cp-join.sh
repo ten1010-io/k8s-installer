@@ -170,9 +170,9 @@ main() {
   return 0
 }
 
-# The member list as json on stdout, and what etcdctl said on stderr only when
-# it failed. A warning beside a list that came back would otherwise be parsed as
-# part of it.
+# The member list as json on stdout. When it can not be had, what went wrong is
+# on stdout instead and the return is 1. What etcdctl says on stderr beside a
+# list that came back is dropped, as it would otherwise be parsed as part of it.
 #
 # Every member carries isLearner. The --hex list, whose ids are the ones member
 # remove takes, leaves isLearner out even for a learner (etcdctl 3.6.14), and the
