@@ -4,17 +4,20 @@ SCRIPT_DIR_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)
 
 print_usage() {
   cat <<EOF
-Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--vars-path path]
+Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--vars-path path] [--peer-ip ip]
 Available options:
 -h, --help      Print this help and exit
 -v, --verbose   Print script debug info
 --vars-path     File path
+--peer-ip       Internal address of the node being removed, by which its etcd
+                member is found when it has no name. Can be given more than once
 EOF
   exit
 }
 
 parse_params() {
   vars_path=""
+  peer_ips=()
 
   while :; do
     case "${1-}" in
@@ -24,6 +27,11 @@ parse_params() {
     --vars-path)
       [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
       vars_path="${2-}"
+      shift
+      ;;
+    --peer-ip)
+      [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
+      peer_ips+=("${2-}")
       shift
       ;;
     -?*) die "[ERROR] Unknown option: $1" ;;
@@ -84,6 +92,7 @@ target_node_op=""
 force_drain=""
 k8s_cp_nodes=""
 ih_to_hostname_dict=""
+etcd_members_json=""
 
 main() {
   require_file_exists "$vars_path"
@@ -118,13 +127,17 @@ main() {
   removed_node_knn=$(get_knn "$removed_node")
 
   if [[ $(k8s_node_exists "$removed_node_knn") = "true" ]]; then
+    # Read before the node object is gone. A node of the broken_node group
+    # reported no interfaces to the playbook, so --peer-ip has nothing for it,
+    # and this is the address there is for it then
+    add_peer_ips_of_k8s_node "$removed_node_knn"
+
     msg "[INFO] Deleting k8s node[\"$removed_node_knn\"]"
     delete_k8s_node "$removed_node_knn"
   fi
 
-  if [[ $(is_k8s_cp "$removed_node") = "true" && $(etcd_member_exists "$removed_node_knn") = "true" ]]; then
-    msg "[INFO] Deleting etcd member with name[\"$removed_node_knn\"]"
-    delete_etcd_member "$removed_node_knn"
+  if [[ $(is_k8s_cp "$removed_node") = "true" ]]; then
+    delete_etcd_member_of_node "$removed_node_knn"
   fi
 
   return 0
@@ -218,45 +231,107 @@ is_k8s_cp() {
   return 0
 }
 
-etcd_member_exists() {
+# The member is found by its name or by its peer address. A member only gets its
+# name when its etcd first starts, so the one a control plane join left behind
+# before its etcd came up has none, and looking for it by name alone missed it:
+# the node was taken out and its member stayed, counted in the quorum if it was
+# a voting one, and holding the address the next join of the node needs. The
+# peer address is what every member carries from the moment it is added.
+#
+# A learner is matched the same way and needs nothing else: a started one has
+# a name, an unstarted one has its address
+delete_etcd_member_of_node() {
   local knn=$1
 
-  local list_result
-  local member
+  local peer_urls_json
+  peer_urls_json=$(get_peer_urls_json)
 
-  list_result=$($etcdctl_cmd -w json --hex --command-timeout=3s member list)
+  # Not in a command substitution, so a die here ends the script rather than
+  # leaving an empty list to read as "no member"
+  local members
+  list_etcd_members
+  members=$etcd_members_json
 
-  member=$($yq_cmd <<< "$list_result" ".members | .[] | select(.name == \"$knn\")")
-  if [[ -n $member ]]; then echo "true"; else echo "false"; fi
+  local matched
+  matched=$(KNN="$knn" PEER_URLS="$peer_urls_json" $yq_cmd -p json -o json -I0 \
+    '[.members[] | select(.name == strenv(KNN) or ((.peerURLs // []) | any_c(. as $u | env(PEER_URLS) | any_c(. == $u))))]' \
+    <<< "$members")
 
-  return 0
-}
+  local count
+  count=$($yq_cmd -p json 'length' <<< "$matched")
 
-get_etcd_member_id() {
-  local knn=$1
+  if [[ $count = 0 ]]; then
+    [[ $peer_urls_json = "[]" ]] &&
+      msg "[WARN] No address is known for node[\"$knn\"], so its etcd member was looked for by name only, and a member that never started has no name"
+    return 0
+  fi
 
-  local list_result
-  local member
-  local member_id
+  # Two members are two nodes as far as etcd is concerned, one carrying the name
+  # and another the address. Which of them is this node is not something to
+  # guess, and each removal takes a member off the cluster
+  [[ $count != 1 ]] &&
+    die "[ERROR] More than one etcd member matches node[\"$knn\"] by name or by peer address ($(get_peer_urls_text "$peer_urls_json")), so none of them was removed:\n$($yq_cmd -p json -o yaml <<< "$matched")\nRemove the ones that belong to this node with etcdctl member remove and run this again"
 
-  list_result=$($etcdctl_cmd -w json --hex --command-timeout=3s member list)
+  local id name
+  id=$($yq_cmd -p json '.[0].ID // ""' <<< "$matched")
+  name=$($yq_cmd -p json '.[0].name // ""' <<< "$matched")
+  [[ -z $id ]] && die "[ERROR] Etcd member of node[\"$knn\"] exists, but doesn't have a ID"
 
-  member=$($yq_cmd <<< "$list_result" ".members | .[] | select(.name == \"$knn\")")
-  [[ -z $member ]] && die "[ERROR] Etcd member with name[\"$knn\"] not exists"
-
-  member_id=$($yq_cmd <<< "$member" '.ID')
-  [[ -z $member_id ]] && die "[ERROR] Etcd member with name[\"$knn\"] exists, but doesn't have a ID"
-
-  echo "$member_id"
-  return 0
-}
-
-delete_etcd_member() {
-  local knn=$1
-
-  local id
-  id=$(get_etcd_member_id "$knn")
+  if [[ -n $name ]]; then
+    msg "[INFO] Deleting etcd member[\"$id\"] with name[\"$name\"]"
+  else
+    msg "[INFO] Deleting etcd member[\"$id\"] that never started, at $(get_peer_urls_text "$peer_urls_json")"
+  fi
   $etcdctl_cmd member remove "$id"
+}
+
+# --hex so the ID is text: without it the ID is a JSON number past what a double
+# holds and yq rounds it into the ID of no member. The --hex list of etcdctl 3.6
+# leaves out isLearner, which nothing here needs
+list_etcd_members() {
+  local exit_code=0
+  etcd_members_json=$($etcdctl_cmd -w json --hex --command-timeout=10s member list 2>&1) || exit_code=$?
+  [[ $exit_code != 0 ]] && die "[ERROR] Fail to list etcd members\n$etcd_members_json"
+
+  return 0
+}
+
+add_peer_ips_of_k8s_node() {
+  local knn=$1
+
+  local ips
+  ips=$(kubectl get node "$knn" -o jsonpath='{range .status.addresses[?(@.type=="InternalIP")]}{.address}{"\n"}{end}' 2>/dev/null) || return 0
+
+  local ip
+  while read -r ip; do
+    [[ -n $ip ]] && peer_ips+=("$ip")
+  done <<< "$ips"
+
+  return 0
+}
+
+get_peer_urls_json() {
+  local json="["
+  local sep=""
+  local ip
+  for ip in ${peer_ips[@]+"${peer_ips[@]}"}; do
+    if [[ $ip == *:* ]]; then
+      json+="$sep\"https://[$ip]:2380\""
+    else
+      json+="$sep\"https://$ip:2380\""
+    fi
+    sep=","
+  done
+  json+="]"
+
+  echo "$json"
+  return 0
+}
+
+get_peer_urls_text() {
+  local json=$1
+
+  $yq_cmd -p json 'unique | join(", ")' <<< "$json"
 }
 
 delete_k8s_node() {
