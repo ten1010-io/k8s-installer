@@ -288,10 +288,20 @@ delete_etcd_member_of_node() {
 # --hex so the ID is text: without it the ID is a JSON number past what a double
 # holds and yq rounds it into the ID of no member. The --hex list of etcdctl 3.6
 # leaves out isLearner, which nothing here needs
+#
+# stderr is kept apart: a warning etcdctl writes there would otherwise land in
+# the json and fail the parse that follows
 list_etcd_members() {
+  local err_path
+  err_path=$(mktemp)
+
   local exit_code=0
-  etcd_members_json=$($etcdctl_cmd -w json --hex --command-timeout=10s member list 2>&1) || exit_code=$?
-  [[ $exit_code != 0 ]] && die "[ERROR] Fail to list etcd members\n$etcd_members_json"
+  etcd_members_json=$($etcdctl_cmd -w json --hex --command-timeout=10s member list 2>"$err_path") || exit_code=$?
+
+  local err
+  err=$(cat "$err_path")
+  rm -f "$err_path"
+  [[ $exit_code != 0 ]] && die "[ERROR] Fail to list etcd members\n$err$etcd_members_json"
 
   return 0
 }
