@@ -127,7 +127,8 @@ main() {
   local refusals=""
   local found
 
-  # isLearner and name are left out of the json when they are false and empty
+  # list_members marks isLearner on every member; name is empty or left out for
+  # a member that never started
   found=$($yq_cmd -p json '.members[] | select(.isLearner == true) | .ID + " " + (.peerURLs | join(","))' <<< "$members")
   [[ -n $found ]] && refusals+="\nLearner members, which an earlier control plane join left before it was promoted:\n$found"
 
@@ -171,15 +172,28 @@ main() {
 
 # The member list as json on stdout, and what etcdctl said on stderr only when
 # it failed. A warning beside a list that came back would otherwise be parsed as
-# part of it
+# part of it.
+#
+# Every member carries isLearner. The --hex list, whose ids are the ones member
+# remove takes, leaves isLearner out even for a learner (etcdctl 3.6.14), and the
+# list without --hex has it but gives the ids as numbers past what a float holds.
+# So the learners are read from the second by their peer addresses and marked on
+# the first
 list_members() {
-  local output
-  output=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>/dev/null) && {
-    echo "$output"
-    return 0
-  }
-  $etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>&1
-  return 1
+  local output learner_urls
+  if ! output=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>/dev/null); then
+    $etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>&1 || true
+    return 1
+  fi
+
+  if ! learner_urls=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json member list 2>&1 |
+    $yq_cmd -p json -o json -I0 '[.members[] | select(.isLearner == true) | (.peerURLs // [])[]]' 2>&1); then
+    echo "etcdctl listed the members but which of them are learners could not be read:"
+    echo "$learner_urls"
+    return 1
+  fi
+
+  LEARNER_URLS="$learner_urls" $yq_cmd -p json -o json -I0 '.members[] |= (.isLearner = ([(.peerURLs // [])[] as $u | env(LEARNER_URLS)[] | select(. == $u)] | length > 0))' <<< "$output" 2>&1
 }
 
 # The address kubeadm gives the etcd of a control plane node it joins: the
