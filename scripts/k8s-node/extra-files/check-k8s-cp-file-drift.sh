@@ -234,7 +234,7 @@ report_drifted_files() {
 
   [[ -z $lines ]] && return 0
 
-  echo "[WARN] Node[\"$node\"] holds files written after static pod[\"$process_name\"] started, so that pod is running something else"
+  echo "[WARN] Node[\"$node\"] holds placed files (k8s_cp_extra_files) written after static pod[\"$process_name\"] started, so that pod is running something else"
   echo "$lines" | sed 's/^/  /'
   echo "  Put the change in the declared file and run update-cluster.yml, which restarts this"
   echo "  pod the way the installer does: the node leaves every load balancer while it"
