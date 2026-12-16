@@ -161,13 +161,20 @@ main() {
 
 # See check-etcd-for-cp-join.sh for both
 list_members() {
-  local output
-  output=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>/dev/null) && {
-    echo "$output"
-    return 0
-  }
-  $etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>&1
-  return 1
+  local output learner_urls
+  if ! output=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>/dev/null); then
+    $etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json --hex member list 2>&1 || true
+    return 1
+  fi
+
+  if ! learner_urls=$($etcdctl_cmd --endpoints=https://127.0.0.1:2379 --command-timeout=10s -w json member list 2>&1 |
+    $yq_cmd -p json -o json -I0 '[.members[] | select(.isLearner == true) | (.peerURLs // [])[]]' 2>&1); then
+    echo "etcdctl listed the members but which of them are learners could not be read:"
+    echo "$learner_urls"
+    return 1
+  fi
+
+  LEARNER_URLS="$learner_urls" $yq_cmd -p json -o json -I0 '.members[] |= (.isLearner = ([(.peerURLs // [])[] as $u | env(LEARNER_URLS)[] | select(. == $u)] | length > 0))' <<< "$output" 2>&1
 }
 
 to_peer_url() {
