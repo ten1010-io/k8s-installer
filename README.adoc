@@ -1498,6 +1498,12 @@ ansible-playbook -i inventory.yml playbooks/tasks/check-k8s-cp-file-drift.yml
 답하기 때문입니다. 볼륨 밖에 놓인 파일은 아무도 읽었을 리가 없으므로 보지 않습니다. etcd 는
 볼륨을 받지 않으므로 여기에도 없습니다.
 
+static pod 매니페스트(`/etc/kubernetes/manifests/*.yaml`)도 비교하지 않습니다. 손으로 고친
+`etcd.yaml` 이나 `kube-apiserver.yaml` 이 kubeadm 이 만들 것과 달라도 이 검사는 알려 주지
+않습니다 — 매니페스트를 고치면 kubelet 이 그 파드를 바로 다시 띄우므로 디스크와 프로세스가 다른
+상태가 남지 않고, 이 검사가 묻는 것은 그것뿐입니다. 그래서 모두 통과했을 때의 문구도
+`k8s_cp_extra_files` 에 한정해 말합니다.
+
 고치는 방법은 **선언한 파일에 그 변경을 넣고 `update-cluster` 를 돌리는 것**입니다. 그러면
 설치본이 평소 경로로 그 노드를 로드밸런서에서 빼고 그 컴포넌트를 다시 띄웁니다. `touch` 만으로는
 되지 않습니다 — 복사는 내용을 비교하므로 바뀐 것이 없으면 재시작도 없습니다.
@@ -2535,7 +2541,7 @@ NUMA 노드마다 다르거나 예약 스레드와 코어를 나눠 쓰는 파�
 드라이버가 있고 `visible` 이 0 인데 `gpu_passthrough` 가 0 이면 카드를 잃은 노드입니다
 
 |`ki_node_cp_files_drifted`
-|그것을 읽는 apiserver 보다 늦게 쓰인 파일 수. 0 이 아니면 그 apiserver 는 다른 것을 돌리는 중.
+|그것을 읽는 apiserver 보다 늦게 쓰인 `k8s_cp_extra_files` 파일 수. 0 이 아니면 그 apiserver 는 다른 것을 돌리는 중.
 apiserver 가 떠 있지 않은 노드에는 이 파일이 아예 없습니다 — 물을 대상이 없는 질문이라
 0 을 쓰지 않습니다
 |===
