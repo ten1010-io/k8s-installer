@@ -174,11 +174,12 @@ is_cni_loaded() {
 }
 
 # The network namespace of a pod whose network was not taken down stays, and
-# keeps the interface of the pod on the node with it. containerd names them cni-*
+# keeps the interface of the pod on the node with it. containerd names them cni-*,
+# and cilium-health is the one the agent of cilium makes for itself
 delete_pod_netns() {
   local path
 
-  for path in "$NETNS_PATH"/cni-*; do
+  for path in "$NETNS_PATH"/cni-* "$NETNS_PATH"/cilium-health; do
     [[ ! -e $path ]] && continue
     ip netns del "$(basename "$path")" || msg "[WARN] Failed to delete network namespace[\"$path\"]"
   done

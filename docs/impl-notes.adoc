@@ -257,7 +257,7 @@ cni 를 먼저 걷은 클러스터만의 일이 아닙니다. cilium 이 떠 있
 kubelet 이 그보다 먼저인 것은 멈춘 컨테이너를 다시 띄우기 때문입니다.
 
 네트워크를 걷지 못한 파드는 네트워크 네임스페이스(`/var/run/netns/cni-*`)와 노드 쪽 인터페이스를
-남기므로 `kubeadm reset` 뒤에 지웁니다.
+남기므로 `kubeadm reset` 뒤에 지웁니다. cilium 의 agent 가 만드는 `cilium-health` 도 있으면 함께 지웁니다.
 
 === 휘발성 디스크를 붙이면 안 됩니다
 
