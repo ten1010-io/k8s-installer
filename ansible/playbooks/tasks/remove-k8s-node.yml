@@ -11,8 +11,17 @@
         - inventory_hostname == ki_standing_k8s_cp_nodes | first
         - skip_deleting_from_cluster is undefined
       block:
+        # The address of the node leaving is how delete-node.sh finds an etcd
+        # member of it that never started, which has no name to find it by. A
+        # node of the broken_node group reported no interfaces: the script reads
+        # its address from the k8s node object, and ansible_host is given too for
+        # a run that comes after that object is already gone. An address that is
+        # not the one etcd knows the node by only fails to match
         - name: Execute delete-node.sh
-          shell: "sudo {{ ki_opt_scripts_path }}/k8s-node/delete-node.sh {{ vars_path_arg }}"
+          shell: >-
+            sudo {{ ki_opt_scripts_path }}/k8s-node/delete-node.sh {{ vars_path_arg }}
+            {% for ip in ((hostvars[target_nodes | first]['internal_network_interfaces'] | default([]) | map(attribute='ip') | list)
+                + ([hostvars[target_nodes | first]['ansible_host']] if hostvars[target_nodes | first]['ansible_host'] is defined else [])) | unique %}--peer-ip {{ ip | quote }} {% endfor %}
           register: shell_result
 
         # A forced drain writes out which pods no controller owns and which
