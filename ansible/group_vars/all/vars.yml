@@ -424,7 +424,10 @@ k8s_certificate_validity_period: "26280h" # 26280h = 3 year
 # The clock is checked because certificates are issued against it and etcd
 # measures its peers by it, so a node that is wrong about the time fails in ways
 # that name neither. Nothing here sets the clock - the time daemon does - and
-# what this asks is whether it worked.
+# what this asks is whether it worked. setup-cluster and add-node point the
+# daemon of a node that is not synchronised at ki_cp_ntp_server_upstream_servers
+# and give it two minutes before asking, so a node fresh from its image is not
+# refused for following a server of its operating system the site can not reach.
 #
 # A playbook that is taking a cluster apart or rescuing a node that has already
 # failed only reports these. The operator came to fix or remove, and a full disk
