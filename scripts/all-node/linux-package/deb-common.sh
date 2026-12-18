@@ -542,6 +542,50 @@ deb_install_files() {
   return 0
 }
 
+# Whether the packages of the node hold together already, before anything of
+# the bundle is laid down. Prints nothing and succeeds when they do; otherwise
+# prints what is broken and what apt --fix-broken install would do about it
+# here, and fails.
+#
+#   deb_report_broken
+#
+# A node whose packages are broken already - an install that stopped half way,
+# a package laid down with dpkg -i over a dependency it did not have - has apt
+# refuse every transaction on it, the simulations of this file included, with
+# "Unmet dependencies. Try 'apt --fix-broken install'". That came out as the
+# bundle being refused, with apt's advice under it, and the advice is the
+# dangerous part: on an air gapped node apt has nothing to install, so it fixes
+# the node by removing every package that depends on what is broken, and
+# everything that depends on those. A site that followed it lost the nvsm of a
+# dgx node with libudev-dev, and the same advice on a stock ubuntu 24.04 node
+# with a broken udev removes thirty packages, netplan.io and initramfs-tools
+# among them. So the node is refused for what it is, and the removal apt would
+# make is named before anyone runs it
+deb_report_broken() {
+  local check
+  check=$(deb_apt_simulate check 2>&1) && return 0
+
+  echo "The packages of this node are broken already, before anything of the bundle is laid down, so apt refuses every transaction on it:"
+  awk '/^The following packages have unmet dependencies:/ { on = 1; next } /^E: / { on = 0 } on && NF' <<< "$check" |
+    sed -E 's/^ +/  /'
+
+  local fix
+  if ! fix=$(deb_apt_simulate -f install 2>&1); then
+    echo "apt can not fix it with what the node holds either (apt --fix-broken install fails here too):"
+    grep -E '^E: ' <<< "$fix" | sed 's/^/  /'
+  else
+    local removed=()
+    mapfile -t removed < <(sed -n 's/^Remv \([^ :]*\).*/\1/p' <<< "$fix")
+    if [[ ${#removed[@]} -gt 0 ]]; then
+      echo "Do not run \"apt --fix-broken install\" here without a repository: with nothing to install it fixes the node by removing these ${#removed[@]} packages: ${removed[*]}"
+    fi
+  fi
+
+  echo "Put the dependencies named above right first: install the versions they ask for, from the repository of the site or from the debs the broken package came with, or remove the broken package itself if the node does not need it. Then run this again"
+
+  return 1
+}
+
 # Plans every directory of an install at once, as the node will be once the
 # names given are removed, and has apt simulate it without changing anything.
 #
@@ -555,6 +599,9 @@ deb_require_installable() {
   shift
 
   [[ $# -eq 0 ]] && return 0
+
+  local broken
+  broken=$(deb_report_broken) || die "[ERROR] $broken"
 
   local saved_absent=("${deb_assume_absent[@]}")
   deb_assume_absent=("${removed[@]}")
