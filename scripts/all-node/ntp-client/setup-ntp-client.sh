@@ -4,23 +4,27 @@ SCRIPT_DIR_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)
 
 print_usage() {
   cat <<EOF
-Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--vars-path path]
+Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--vars-path path] [--before-checks]
 Available options:
 -h, --help      Print this help and exit
 -v, --verbose   Print script debug info
 --vars-path     File path
+--before-checks Point the time daemon at the upstream of the site and wait for
+                it to synchronise, before the node checks ask about the clock
 EOF
   exit
 }
 
 parse_params() {
   vars_path=""
+  before_checks="false"
 
   while :; do
     case "${1-}" in
     -h | --help) print_usage ;;
     -v | --verbose) set -x ;;
     --no-color) NO_COLOR=1 ;;
+    --before-checks) before_checks="true" ;;
     --vars-path)
       [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
       vars_path="${2-}"
@@ -75,6 +79,11 @@ RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
 
+# How long sync_clock_before_checks waits for the time daemon to synchronise.
+# chronyd with iburst and timesyncd both answer within seconds of reaching a
+# server; this is the room for a slow or distant one
+CLOCK_SYNC_WAIT_SECONDS=120
+
 ki_opt_root_path=""
 ki_opt_scripts_path=""
 ki_opt_bundle_path=""
@@ -105,6 +114,11 @@ main() {
   internal_network_ki_cp_dns_name=$($yq_cmd ".internal_network_ki_cp_dns_name" < "$vars_path")
   node_is_ki_cp=$($yq_cmd '.group_names | contains(["ki_cp_node"])' < "$vars_path")
   ki_cp_ntp_server_upstream_servers=$($yq_cmd -o json -I 0 ".ki_cp_ntp_server_upstream_servers" < "$vars_path")
+
+  if [[ $before_checks = "true" ]]; then
+    sync_clock_before_checks
+    exit 0
+  fi
 
   if [[ $os_distribution = "ubuntu" && $os_major_version = "22.04" && $os_minor_version -le "$UBUNTU2204_SUPPORTED_MINOR_VERSION" ]]; then
     ubuntu2204_setup
@@ -164,6 +178,69 @@ rhel10_setup() {
   systemctl restart chronyd
 }
 
+# Run before the node checks of setup-cluster and add-node, which refuse a node
+# whose clock is not synchronised. The rest of this script, run later in the
+# same playbook, points the node at the ntp server of the ki cp, and that server
+# is not there yet when the checks run, so a node fresh from its image still
+# follows whatever its operating system shipped it with: ntp.ubuntu.com or the
+# pool of the distribution, which an air-gapped site can not reach. Such a node
+# was refused, and the operator had to point every node at the site's own server
+# by hand before the installer would start.
+#
+# Every node, ki cp or not, follows the upstream of the site here, since that is
+# the one time source there is before the ki cp is up; the rest of the playbook
+# then writes what the node follows for good. A node that is synchronised
+# already is left as it is: it has a time source, and whether that source is
+# right is for the checks to say. Nothing is done when the site turned the clock
+# check off or names no upstream, since there is then nothing to wait for. A
+# node that does not synchronise in time is said and not refused here: the clock
+# check that follows refuses it, with its own reason
+sync_clock_before_checks() {
+  local offset_max upstream_len
+  offset_max=$($yq_cmd '.ki_preflight_clock_offset_max_seconds' < "$vars_path")
+  upstream_len=$($yq_cmd --null-input "$ki_cp_ntp_server_upstream_servers | length")
+  [[ $offset_max =~ ^[0-9]+$ ]] || return 0
+  [[ $upstream_len -gt 0 ]] || return 0
+  [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) = "yes" ]] && return 0
+
+  local upstream unit
+  upstream=$($yq_cmd --null-input "$ki_cp_ntp_server_upstream_servers | join(\" \")")
+  case "$os_distribution" in
+    ubuntu) unit="systemd-timesyncd" ;;
+    rhel) unit="chronyd" ;;
+    *) return 0 ;;
+  esac
+
+  # A unit that is not there or is masked is one this can not start, and the
+  # rest of the playbook would fail on it as well: said, so that the clock check
+  # that refuses the node is not the first thing anyone hears of it
+  if ! systemctl cat "$unit" &>/dev/null || [[ $(systemctl is-enabled "$unit" 2>/dev/null) = "masked" ]]; then
+    msg "[WARN] The clock of this node is not synchronised and \"$unit\", the time daemon this installer sets up, is not there or is masked, so it could not be pointed at [$upstream]"
+    return 0
+  fi
+
+  if [[ $unit = "chronyd" ]]; then
+    create_chrony_conf_file
+  else
+    create_timesyncd_conf_file
+  fi
+  systemctl enable "$unit" &>/dev/null
+  systemctl restart "$unit"
+
+  local waited=0
+  while [[ $waited -lt $CLOCK_SYNC_WAIT_SECONDS ]]; do
+    if [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) = "yes" ]]; then
+      msg "[INFO] The clock of this node was not synchronised; its time daemon now follows [$upstream] and synchronised in ${waited}s"
+      return 0
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+
+  msg "[WARN] The clock of this node is not synchronised, and $CLOCK_SYNC_WAIT_SECONDS s after its time daemon was pointed at [$upstream] (ki_cp_ntp_server_upstream_servers) it still is. Check that this node reaches them on udp port 123"
+  return 0
+}
+
 # What a node follows. A node that is not a ki cp follows the ki cp, whose ntp
 # server follows the upstream of the site. A ki cp node follows that upstream
 # itself, and must not follow its own ntp server: that server is a container
@@ -182,6 +259,12 @@ rhel10_setup() {
 # the case in which a node that followed nothing would never count as
 # synchronised, which the clock check of check-node-state.sh asks about
 ntp_servers_of_this_node() {
+  # Before the checks, see sync_clock_before_checks
+  if [[ $before_checks = "true" ]]; then
+    echo "$ki_cp_ntp_server_upstream_servers"
+    return 0
+  fi
+
   local upstream_len
   upstream_len=$($yq_cmd --null-input "$ki_cp_ntp_server_upstream_servers | length")
   if [[ $node_is_ki_cp = "true" && $upstream_len -gt 0 ]]; then

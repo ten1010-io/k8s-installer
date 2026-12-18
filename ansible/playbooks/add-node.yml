@@ -22,6 +22,10 @@
 
 - import_playbook: tasks/prepare-vars.yml
 
+# Before the clock check of check-node-state.yml, which a node that follows
+# nothing it can reach would fail. See tasks/sync-clock-before-checks.yml
+- import_playbook: tasks/sync-clock-before-checks.yml
+
 - import_playbook: tasks/check-node-state.yml
 
 # After the checks of the node itself and before anything is written to it. A

@@ -1,0 +1,37 @@
+# Points the time daemon of each node being set up at the upstream of the site
+# and waits for its clock to synchronise, before check-node-state.yml asks
+# whether it is.
+#
+# setup-ntp-client.sh writes what a node follows for good, and it runs after the
+# ki cp is up, because the other nodes follow the ntp server of the ki cp. The
+# clock check runs well before that, so a node fresh from its image was asked
+# about a clock that still followed the server its operating system shipped
+# with, which an air-gapped site can not reach, and was refused until someone
+# pointed every node at the site's server by hand. See sync_clock_before_checks
+# in setup-ntp-client.sh for what it does and does not touch.
+#
+# Wrapped rather than run through run-all-node-script.yml for the same reason
+# check-node-state.yml is: what the script says - which nodes it pointed at the
+# upstream, and which did not synchronise - leaves it at rc 0, and would
+# otherwise go nowhere
+- hosts: all:!localhost:!broken_node
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    vars_path_arg: "--vars-path {{ ki_tmp_vars_path }}"
+  tasks:
+    - name: Execute setup-ntp-client.sh --before-checks
+      shell: "sudo {{ ki_opt_scripts_path }}/all-node/ntp-client/setup-ntp-client.sh {{ vars_path_arg }} --before-checks"
+      register: shell_result
+      when: ki_is_target_node | bool
+
+    - name: Report what this node said
+      debug:
+        msg: "{{ shell_result.stderr_lines }}"
+      when:
+        - ki_is_target_node | bool
+        - shell_result.stderr | default('') | trim | length > 0
+
+    - name: "Remove temporary variable[\"shell_result\"]"
+      set_fact:
+        shell_result: null
