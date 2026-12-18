@@ -641,18 +641,18 @@ check_time_source() {
 # upstream list, since a daemon pointed anywhere else is not kept from
 # synchronising by the upstream of the site being quiet.
 #
-# The last one is also what keeps this from applying to a node being set up:
-# setup-cluster asks this before setup-ntp-client.sh has written the daemon's
-# configuration, so the daemon still follows whatever the operating system
-# shipped it with, and a node that is not synchronised then is refused as it
-# always was
+# None of it applies to a node being set up. There is no cluster on its clock
+# yet: the other nodes follow nothing of it, and sync-clock-before-checks.yml
+# has just pointed its daemon at exactly the upstream list, so the last
+# condition no longer tells it apart. A ki cp node that is not synchronised
+# then is refused as it always was
 ki_cp_node_is_the_clock_of_the_cluster() {
   local is_ki_cp upstream_len local_fallback
   is_ki_cp=$($yq_cmd '.group_names | contains(["ki_cp_node"])' < "$vars_path")
   upstream_len=$($yq_cmd '.ki_cp_ntp_server_upstream_servers | length' < "$vars_path")
   local_fallback=$($yq_cmd '.ki_cp_ntp_server_local_fallback' < "$vars_path")
 
-  if [[ $is_ki_cp = "true" && $upstream_len -gt 0 && $local_fallback = "true" && $(time_daemon_is_active) = "true" && $(time_sources_are_the_upstream) = "true" ]]; then
+  if [[ $is_ki_cp = "true" && $upstream_len -gt 0 && $local_fallback = "true" && $(node_is_being_set_up) != "true" && $(time_daemon_is_active) = "true" && $(time_sources_are_the_upstream) = "true" ]]; then
     echo "true"
   else
     echo "false"
