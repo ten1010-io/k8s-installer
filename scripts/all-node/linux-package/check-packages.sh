@@ -506,7 +506,8 @@ ubuntu_check() {
 
   # As install-packages.sh plans them (setup_deb_plan_args), on the node as it
   # is once the time services it removes are gone
-  deb_principal_dirs=("$base/systemd")
+  deb_principal_dirs=()
+  deb_systemd_dir_is_principal && deb_principal_dirs+=("$base/systemd")
   [[ -n $k8s_dir ]] && deb_principal_dirs+=("$k8s_dir")
   deb_principals=("${principals[@]}")
   deb_assume_absent=("${UBUNTU_REMOVED_PACKAGES[@]}")

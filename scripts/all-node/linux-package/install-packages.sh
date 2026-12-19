@@ -516,7 +516,10 @@ ubuntu_deb_files() {
 # The packages release.yml declares, and the packages of kubernetes, go in at
 # their version whatever the node holds.
 #
-# So does the systemd directory, alone among the dependencies. The bundle names
+# So does the systemd directory, alone among the dependencies, on a node that
+# has no systemd-timesyncd at the version of its own systemd (see
+# deb_systemd_dir_is_principal of deb-common.sh: a node that has one keeps a
+# newer systemd as it keeps any other newer dependency). The bundle names
 # systemd as a principal rather than taking what something else requires
 # (tools/build-bundle-packages.sh), and setup-ntp-client.sh runs the time of an
 # ubuntu on the systemd-timesyncd built with it, which wants systemd at exactly
@@ -533,7 +536,8 @@ ubuntu_deb_files() {
 setup_deb_plan_args() {
   local os_dir=$1
 
-  deb_principal_dirs=("$k8s_packages_path" "$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")
+  deb_principal_dirs=("$k8s_packages_path")
+  deb_systemd_dir_is_principal && deb_principal_dirs+=("$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")
   deb_principals=()
 
   local name

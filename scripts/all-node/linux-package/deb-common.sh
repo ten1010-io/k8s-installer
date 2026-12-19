@@ -123,6 +123,39 @@ deb_installed_version() {
   return 0
 }
 
+# Whether the systemd directory of an ubuntu has to go in at the bundle's
+# version whatever the node holds, which is what makes it a principal one.
+#
+#   deb_systemd_dir_is_principal && dirs+=("$base/systemd")
+#
+# setup-ntp-client.sh runs the time of an ubuntu on systemd-timesyncd, which is
+# built from systemd and wants it at exactly its version, so a node that has no
+# timesyncd of its own - an image that ships chrony, as the ubuntu images of
+# ec2 do - can only be given the bundle's, and with it the bundle's systemd,
+# downgrade and all.
+#
+# A node that has its own timesyncd at the version of its own systemd needs
+# none of that: it is the daemon setup-ntp-client.sh configures, and the
+# directory is planned as any other dependency, which keeps the systemd of a
+# node that holds it newer, with every deb of its source. Going down to the
+# bundle's there broke what the node had built against the newer one: a dgx
+# node pins libudev1 at its own build through libudev-dev, which nvsm depends
+# on, so the downgrade was refused until both were removed (255.4-1ubuntu8.17
+# on the node, 8.16 in the bundle)
+deb_systemd_dir_is_principal() {
+  local arch
+  arch=$(dpkg --print-architecture)
+
+  local systemd timesyncd
+  systemd=$(deb_installed_version systemd "$arch")
+  timesyncd=$(deb_installed_version systemd-timesyncd "$arch")
+
+  [[ -n $systemd && -n $timesyncd ]] || return 0
+  dpkg --compare-versions "$timesyncd" eq "$systemd" || return 0
+
+  return 1
+}
+
 # One line per deb, tab separated: "install" or "skip", the path, and why.
 # Every deb is read first, so that a source package kept for one of its debs is
 # kept for all of them whichever order they come in. A path given twice is

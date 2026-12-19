@@ -19,7 +19,8 @@ RHEL_ERASED_PACKAGES=(systemd-timesyncd ntp chrony podman runc systemd-container
 # runs on an ubuntu. systemd-timesyncd itself is left where it is: the systemd
 # directory carries it and goes in at its version (setup_deb_plan_args of
 # install-packages.sh), so there is nothing a removal would do that the install
-# does not
+# does not. A node that has its own timesyncd at the version of its systemd
+# keeps both where they are newer (deb_systemd_dir_is_principal)
 UBUNTU_REMOVED_PACKAGES=(ntp chrony)
 
 # The directories of an ubuntu, in the order the dependencies between them want
