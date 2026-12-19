@@ -470,6 +470,14 @@ ubuntu_check() {
   local os_dir=$1
   local base=$2
 
+  # Every simulation below fails the same way on a node whose packages are
+  # broken already, and says nothing about the bundle. See deb_report_broken
+  local broken
+  if ! broken=$(deb_report_broken); then
+    add_report "$(sed "s/^/  /" <<< "$broken")"
+    return 0
+  fi
+
   local venv_installs=()
   local venv_problems=""
   if [[ $with_venv = "true" ]]; then
