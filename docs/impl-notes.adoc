@@ -4485,8 +4485,114 @@ timesyncd 는 모두 `time-daemon` 을 제공하면서 충돌하므로 한 노�
 
 확인한 것은 `tests/test_package_install_plan.py` 의 계획 시험까지입니다(온전한 노드는 원칙이 아님, 그 노드가
 `libudev-dev` 를 낮은 빌드로 들고 있으면 소스를 두고 apt 를 부를 일도 없음, timesyncd 가 없거나 버전이 어긋난
-노드는 여전히 원칙, 묶는 것이 없으면 올림, 높으면 둠). 실물 노드나 EC2 에서 고친 뒤의 설치를 다시 돌리지는
-않았습니다.
+노드는 여전히 원칙, 묶는 것이 없으면 올림, 높으면 둠). 실물 DGX OS 에서 고친 뒤의 설치를 다시 돌리지는
+않았습니다. 진짜 dpkg·apt 로 본 것은 다음 절의 컨테이너 실측과, 플레이북으로 끝까지 깐 EC2 실측입니다.
+
+==== 번들은 systemd 의 형제를 싣고, 노드가 들고 있는 것만 같이 옮깁니다
+
+앞 절은 그런 노드를 거절하지 않게 했을 뿐, 그 노드의 systemd 는 번들보다 낮은 채로 남습니다. 올리려면
+`libudev-dev` 가 `libudev1` 과 **같은 dpkg 호출에서** 같이 올라가야 하고, 그러려면 번들이 그것을 들고 있어야
+합니다.
+
+* **번들.** `tools/build-bundle-packages.sh` 가 우분투에서 기준들의 합집합을 만든 뒤 `systemd` 디렉토리 옆에
+  `systemd-siblings` 를 채웁니다. 저장소가 systemd 소스에서 만드는 패키지 가운데 어느 디렉토리에도 없는 것 전부를,
+  `systemd` 디렉토리와 같은 버전으로 받습니다. 목록은 `apt-cache dumpavail` 의 `Source` 필드에서 읽습니다.
+  `apt-cache showsrc` 는 소스 인덱스가 설정된 곳에서만 답하고(그 DGX 노드는 아무것도 답하지 않았습니다), 손으로
+  적은 목록은 24.04 가 `systemd-resolved` 를 떼어냈듯 다음 릴리스에서 틀립니다. 버전이 다르거나 이 아키텍처에 없는
+  이름은 뺍니다. **의존성 묶음은 받지 않습니다.** 이미 들고 있는 노드에만 깔리므로 그 의존은 노드에 있습니다.
+  `systemd` 디렉토리에 systemd 가 있는데 형제가 하나도 안 나오면 도구는 거기서 멈춥니다. systemd 소스는 closure 가
+  가져가는 것보다 늘 많이 만들므로(`libudev-dev` 가 그렇습니다) 0 개는 저장소의 후보가 디렉토리의 버전과
+  어긋났다는 뜻이고, 그대로 두면 형제 없는 번들이 "원래 형제가 없는 번들"로 읽힙니다. 디렉토리 이름은 도구와 노드
+  스크립트가 따로 적고, 둘이 같은지는 `tests/test_bundle_systemd_siblings.py` 가 봅니다.
+* **계획.** `deb_sibling_dirs` 아래의 deb 은 아무것도 정하지 않고 따라갑니다. 노드가 그 이름을 들고 있고 같은
+  소스의 번들 deb 이 실제로 들어갈 때만 `install` 입니다(원칙이라 내려갈 때도 같이 내려갑니다). 노드에 없으면
+  깔지 않고, 소스가 노드 것으로 남으면 형제도 남습니다. 그리고 "번들이 싣지 않는 패키지가 묶고 있다"는 검사에서
+  형제는 실린 것으로 칩니다. 그래서 `libudev-dev` 는 더 이상 소스를 붙잡지 않습니다. 번들이 싣지 못한 형제(예:
+  빌드 기계에 켜지지 않은 저장소 구성요소의 것)를 노드가 들고 있으면 전처럼 소스를 붙잡고, 실린 형제도 같이
+  남습니다.
+* **설치.** `install-packages.sh` 는 `systemd` 디렉토리와 형제를 한 번의 `dpkg -i --force-confnew` 에 넘깁니다
+  (`ubuntu_install_systemd_dirs`). 따로 넘기면 dpkg 는 `libudev1` 을 먼저 올리고 `libudev-dev` 를 깨진 채로 둡니다.
+* **점검.** apt 시뮬레이션은 디렉토리 차례로 묻는데(<<한 트랜잭션은 디렉토리 차례와 다른 질문입니다>>), 형제
+  디렉토리는 제 차례가 없고 앞 디렉토리의 차례에 들어갑니다. 한 차례 늦게 물으면 apt 는 `libudev1` 만 올라간
+  상태를 보고 `Remv libudev-dev` 를 답합니다. 거절은 `directory["systemd"]` 아래에 적힙니다.
+* **옛 번들.** `systemd-siblings` 는 `UBUNTU_DEB_DIRS` 에 넣지 않고 `ubuntu_planned_deb_dirs` 가 `systemd` 바로
+  뒤에 끼웁니다. 디렉토리가 없으면 deb 이 없는 것으로 읽히므로, 지금까지 발행한 번들은 계획도 설치도 전과
+  같습니다.
+
+형제를 실은 번들에서 앞 절의 표는 한 줄이 바뀝니다. DGX OS 는 "번들에 없는 패키지가 묶음"이 아니라 "묶는 것이
+없음"이 되어 systemd 가 번들 버전으로 올라갑니다.
+
+일반 기구로 만들지 않고 systemd 에만 둔 것은 다른 디렉토리에서 같은 문제가 나오지 않았기 때문입니다. 같은
+노드는 `python3.12`·`python3.12-dev` 도 번들보다 한 빌드 낮게 들고 있었지만 `setup-venv.sh` 쪽은 그것을 그대로
+두었고 거절도 없었습니다.
+
+===== 실측 (2026-12-13, 컨테이너)
+
+`ubuntu:24.04`(amd64) 컨테이너를 노드로 삼았습니다. systemd 계열을 GA 빌드(`255.4-1ubuntu8`)로 내리고
+`systemd-timesyncd`·`libudev-dev`·`dbus` 를 같은 빌드로 깔았습니다. 번들 역할은 저장소의 최신(`8.19`)으로,
+`systemd` 디렉토리 열한 개를 이름으로 받고 형제는 도구의 `fetch_systemd_siblings` 를 그대로 불러 받았습니다.
+계획·시뮬레이션·설치는 `deb-common.sh` 와 `package-sets.sh` 의 함수를 진짜 dpkg·apt 위에서 불렀습니다.
+
+* 형제 디렉토리는 열일곱 개, 9.0M 였고 `systemd` 디렉토리와 겹치는 이름은 없었습니다.
+* **형제 없는 번들**(지금까지 발행한 것): 원칙이 아니라고 판단, 열한 개 전부 `skip`
+  (`would leave libudev-dev of the node`), `deb_require_installable` 통과.
+* 같은 노드에서 systemd 를 예전처럼 원칙으로 두면 `directory["systemd"]` 아래 `Remv libudev-dev` 로 거절.
+  실물에서 본 거절 그대로입니다.
+* **형제를 실은 번들**: `install` 열둘(`systemd` 열한 개와 `libudev-dev`), 나머지 형제 열여섯은 `skip`.
+  시뮬레이션 통과, dpkg 한 번에 열둘이 들어갔고 `libudev1`·`libudev-dev`·`systemd`·`systemd-timesyncd` 가 `8.19`,
+  `apt-get check` 깨끗. 형제 가운데 노드에 깔린 것은 `libudev-dev` 뿐이었습니다. 다시 계획하면 전부 `skip` 입니다.
+
+===== 실측 (2026-12-20, EC2)
+
+도구로 번들을 뽑고 플레이북으로 끝까지 깔았습니다. 빌더 둘(24.04.5, 22.04.5)이 GA root tarball 의 dpkg status 를
+`--root` 로 주어 `tools/build-bundle-packages.sh` 를 돌렸고, 나온 디렉토리로 발행 스냅샷의 해당 os 디렉토리를 갈아
+끼운 번들을 단일 노드 일곱 대가 `setup.sh` → `setup-k8s-installer.yml` → `setup-control-node.yml` →
+`setup-cluster.yml` 로 받았습니다. DGX OS 를 닮은 노드는 GA 이미지에 `systemd-timesyncd` 와 `libudev-dev` 를 그
+이미지의 systemd 빌드로 깐 것입니다.
+
+* **빌드.** 24.04 는 `systemd` 열한 개에 형제 열일곱(9.0M), 22.04 는 여덟 개에 형제 열셋(8.3M), 버전은 각각
+  `255.4-1ubuntu8.19`, `249.11-0ubuntu3.23`. `systemd` 디렉토리에 한 빌드 낮은 systemd 를 두고 형제 단계만 진짜
+  apt 로 부르면 `No sibling of systemd found` 로 멈춥니다.
+
+[cols="3,2,4"]
+|===
+|노드 |번들 |결과
+
+|24.04 GA, timesyncd·`libudev-dev` (DGX 형)
+|발행 스냅샷(형제 없음)
+|원칙 아님, systemd 소스 열한 개를 노드 것(`8`)으로 두고 완주
+
+|24.04 GA, timesyncd·`libudev-dev` (DGX 형)
+|새 번들
+|원칙 아님, `8` → `8.19`. `libudev-dev` 가 같은 dpkg 호출에서 올라가고 나머지 형제 열여섯은 안 깔림
+
+|24.04 GA, chrony·`libudev-dev`
+|새 번들
+|원칙, `8` → `8.19`, `libudev-dev` 동행, chrony 는 빠지고 timesyncd 가 듦
+
+|22.04 GA, timesyncd·`libudev-dev` (DGX 형)
+|새 번들
+|원칙 아님, `3` → `3.23`, `libudev-dev` 동행
+
+|22.04 GA, chrony·`libudev-dev`
+|새 번들
+|원칙, `3` → `3.23`, `libudev-dev` 동행
+
+|24.04.5, chrony·`libudev-dev` 를 `8.19` 로
+|`systemd` 를 `8.18` 로 바꾼 번들, 형제 없음
+|`directory["systemd"]` 아래 `Remv libudev-dev` 로 거절. 버전 처방 줄은 없음(위의 내려가는 방향)
+
+|같은 노드
+|거기에 `8.18` 형제를 더함
+|원칙, `8.19` → `8.18` 로 내려가고 `libudev-dev` 도 같은 호출에서 내려감
+|===
+
+완주한 여섯은 모두 플레이북 셋 rc 0, `apt-get check` 깨끗, `systemd-timesyncd` active 였습니다. 올라가는 방향의 처방은
+DGX 형 노드에서 `deb_pin_fix_version` 이 `255.4-1ubuntu8.19` 를 답했고, 그 `apt-get install` 을 시뮬레이션하니
+`libudev1`·`systemd`·`udev` 가 함께 올라가는 계획이 나왔습니다.
+
+재지 못한 것: aarch64, 실물 DGX OS(닮게 만든 노드로 대신했습니다), 저장소가 막힌 노드. 그리고 **네 우분투 번들(22.04·24.04 ×
+x86_64·aarch64)을 다시 뽑아 발행해야** 형제가 노드에 닿습니다. 그 전까지 노드가 받는 것은 앞 절의 동작입니다.
 
 ==== 실측 (2026-12-05, EC2)
 

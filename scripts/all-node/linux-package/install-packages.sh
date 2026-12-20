@@ -472,12 +472,34 @@ ubuntu_install_debs() {
   local dir
   for dir in "${UBUNTU_DEB_DIRS[@]}"; do
     if [[ $dir = "systemd" ]]; then
-      ubuntu_install_deb_dir "$base/$dir" --force-confnew
+      ubuntu_install_systemd_dirs "$base"
     else
       ubuntu_install_deb_dir "$base/$dir"
     fi
   done
   ubuntu_install_deb_dir "$k8s_packages_path"
+
+  return 0
+}
+
+# The systemd directory and its siblings, in one dpkg call. A sibling the plan
+# lets in is one the node holds pinned to a deb of the systemd directory at
+# exactly its version, libudev-dev to libudev1, so the two can only move
+# together: handed over a call apart, dpkg would lay the first down and leave
+# the other broken until the second came. A bundle without the siblings
+# directory hands over the systemd directory alone, as every install did
+# before there were any
+ubuntu_install_systemd_dirs() {
+  local base=$1
+
+  local files=()
+  mapfile -t files < <(deb_files_of "$base/systemd"; deb_files_of "$base/$UBUNTU_SYSTEMD_SIBLINGS_DIR")
+  if [[ ${#files[@]} = 0 ]]; then
+    msg "[INFO] Directory[\"systemd\"] holds no deb. nothing this os lacks for it"
+    return 0
+  fi
+
+  deb_install_planned systemd --force-confnew -- "${files[@]}"
 
   return 0
 }
@@ -498,16 +520,17 @@ ubuntu_install_deb_dir() {
   return 0
 }
 
-# Every deb an ubuntu install lays down, one path per line, in the order the
-# directories are installed
+# Every deb an ubuntu install plans, one path per line, in the order the
+# directories are installed, the siblings of systemd after the directory they
+# go in with
 ubuntu_deb_files() {
   local os_dir=$1
 
   local base="$ki_opt_bundle_path/linux-packages/$os_dir/$arch"
   local dir
-  for dir in "${UBUNTU_DEB_DIRS[@]}"; do
+  while read -r dir; do
     deb_files_of "$base/$dir"
-  done
+  done < <(ubuntu_planned_deb_dirs)
   deb_files_of "$k8s_packages_path"
 
   return 0
@@ -532,13 +555,22 @@ ubuntu_deb_files() {
 # A node that holds timesyncd at the version of its systemd has its time
 # service already, and the directory is planned there as the dependency it is:
 # deb_plan keeps a systemd the node holds newer, keeps one that a package of
-# the node pins and the bundle does not carry (the libudev-dev of DGX OS, which
-# its nvsm depends on), and upgrades any other. Forced onto such a node, the
-# bundle's systemd could only go in by taking those packages away, and the node
-# was refused for a time service it never lacked
+# the node pins and the bundle does not carry, and upgrades any other. Forced
+# onto such a node, the bundle's systemd could only go in by taking those
+# packages away, and the node was refused for a time service it never lacked.
+#
+# The package that did that was the libudev-dev of DGX OS, which its nvsm
+# depends on, and the bundle now carries it, with every other deb of the
+# source of systemd, in the siblings directory beside the systemd one. Those
+# are named to the plan as siblings: one is laid down only where the node
+# holds it and the systemd directory goes in, in the same dpkg call
+# (ubuntu_install_systemd_dirs), so a node pinned by one of them is moved
+# whole instead of kept or refused. A bundle made before that has no such
+# directory, and is planned exactly as it was
 setup_deb_plan_args() {
   local os_dir=$1
 
+  deb_sibling_dirs=("$ki_opt_bundle_path/linux-packages/$os_dir/$arch/$UBUNTU_SYSTEMD_SIBLINGS_DIR")
   deb_principal_dirs=("$k8s_packages_path")
   if ubuntu_systemd_is_principal; then
     deb_principal_dirs+=("$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")

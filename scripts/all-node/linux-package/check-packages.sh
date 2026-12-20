@@ -484,6 +484,7 @@ ubuntu_check() {
     if [[ ${#venv_files[@]} -gt 0 ]]; then
       # As setup-venv.sh plans them: every directory of it is a principal one
       deb_principal_dirs=("${venv_dirs[@]/#/$base/}")
+      deb_sibling_dirs=()
       deb_principals=()
       deb_assume_absent=()
       local venv_plan
@@ -501,7 +502,8 @@ ubuntu_check() {
 
   [[ $with_packages = "true" ]] || return 0
 
-  local dirs=("${UBUNTU_DEB_DIRS[@]}")
+  local dirs=()
+  mapfile -t dirs < <(ubuntu_planned_deb_dirs)
   find_k8s_packages_dir "$base"
   [[ -n $k8s_dir ]] && dirs+=("$k8s_dir")
   local files=()
@@ -511,7 +513,9 @@ ubuntu_check() {
 
   # As install-packages.sh plans them (setup_deb_plan_args), on the node as it
   # is once the time services it removes are gone. Whether the systemd
-  # directory is a principal one is asked where the install asks it
+  # directory is a principal one is asked where the install asks it, and the
+  # siblings of that directory are named as the install names them
+  deb_sibling_dirs=("$base/$UBUNTU_SYSTEMD_SIBLINGS_DIR")
   deb_principal_dirs=()
   [[ -n $k8s_dir ]] && deb_principal_dirs+=("$k8s_dir")
   if ubuntu_systemd_is_principal; then

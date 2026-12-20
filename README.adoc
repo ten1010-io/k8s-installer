@@ -2038,8 +2038,9 @@ binfmt 를 등록해 둡니다.
 . *OS 패키지.* `architectures` 의 (OS, 아키텍처) 쌍마다, 그 OS 의 **가장 오래된 릴리스** 와 그 아키텍처의
   기계에서 (또는 그 기계의 패키지 데이터베이스 사본을 `--root` 로 주어) 돌리고 결과를
   `bundle/linux-packages/<os>/<arch>` 로 옮깁니다. 의존성 묶음과 함께 쿠버네티스 패키지(마이너마다
-  `k8s/<마이너>`)와 nvidia container toolkit 도 받습니다. 가장 오래된 릴리스여야 하는 이유와 `--root` 를 여럿
-  주는 법은 도구 머리말에 있습니다.
+  `k8s/<마이너>`)와 nvidia container toolkit 도 받습니다. Ubuntu 는 `systemd-siblings` 도 받습니다. 저장소가
+  systemd 소스에서 만드는 나머지 패키지이고, 노드가 이미 들고 있을 때만 깔립니다. 가장 오래된 릴리스여야 하는
+  이유와 `--root` 를 여럿 주는 법은 도구 머리말에 있습니다.
 +
 [source,shell]
 ----
@@ -2677,8 +2678,12 @@ DGX OS 와 Grace Blackwell(GB200) 실물, 그리고 DGX 가 스스로 쓰는 부
 `libudev-dev` 는 `libudev1` 을 자기 버전에 묶습니다. 그 노드의 systemd 계열은 번들보다 한 빌드 낮았고, 번들은
 `libudev-dev` 를 싣지 않으므로 번들의 systemd 가 들어가려면 그 둘이 빠져야 했습니다. 이제 `systemd-timesyncd` 를
 자기 systemd 와 같은 버전으로 이미 들고 있는 Ubuntu 노드에는 번들의 systemd 를 밀어 넣지 않습니다. 그런 노드는
-자기 systemd 를 그대로 두고 설치가 진행됩니다. 번들의 systemd 가 들어가는 노드(`systemd-timesyncd` 가 없는
-이미지)에서 같은 거절을 만나면, 번들이 노드보다 높을 때 점검이 `apt-get install libudev-dev=<번들의 버전>` 을 함께 말합니다. 저장소에 닿는
+자기 systemd 를 그대로 두고 설치가 진행됩니다. 번들도 systemd 소스의 나머지 패키지(`libudev-dev`,
+`libsystemd-dev`, `systemd-coredump` 등)를 `systemd-siblings` 디렉토리에 싣게 됐고, 설치는 그중 **노드가 이미 들고
+있는 것만** systemd 와 한 번에 올립니다. 그 디렉토리가 든 번들에서는 이런 노드도 systemd 가 번들 버전으로
+올라갑니다. 지금까지 발행한 번들에는 그 디렉토리가 없고, 그런 번들에서는 앞의 동작(노드 것을 둠)까지입니다.
+번들의 systemd 가 들어가는 노드(`systemd-timesyncd` 가 없는 이미지)에서 번들에 없는 패키지로 같은 거절을 만나면,
+번들이 노드보다 높을 때 점검이 `apt-get install libudev-dev=<번들의 버전>` 을 함께 말합니다. 저장소에 닿는
 노드라면 그렇게 올려 두면 됩니다. 그 장비는 그때 Ubuntu 저장소에서 `libudev-dev` 를 손으로 올려 넘어갔고, 고친
 뒤의 동작을 그 장비에서 다시 돌려 보지는 않았습니다. 까닭은 link:docs/impl-notes.adoc[구현 노트]에 있습니다.
 

@@ -25,6 +25,34 @@ UBUNTU_REMOVED_PACKAGES=(ntp chrony)
 # The directories of an ubuntu, in the order the dependencies between them want
 UBUNTU_DEB_DIRS=(nfs-common systemd dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
 
+# The siblings of the systemd directory: every other deb the repository builds
+# from the source of systemd, at the version of that directory
+# (tools/build-bundle-packages.sh). The installer needs none of them. A node
+# may hold some all the same - DGX OS holds libudev-dev, which its nvsm depends
+# on - and each depends on a deb of the systemd directory at exactly its
+# version, so that directory can only move on such a node if they move in the
+# same dpkg call. That is all they are carried for: one goes in where the node
+# already holds it and the systemd directory goes in, and nowhere else
+# (deb_sibling_dirs of deb-common.sh). Not one of UBUNTU_DEB_DIRS, since it is
+# never laid down in a turn of its own, and a bundle made before there were
+# siblings has no such directory, which reads as one that holds nothing
+UBUNTU_SYSTEMD_SIBLINGS_DIR="systemd-siblings"
+
+# The directories whose debs an ubuntu install plans, one per line, in the
+# order it lays them down: UBUNTU_DEB_DIRS, with the siblings of systemd
+# straight after the directory they go to dpkg with
+ubuntu_planned_deb_dirs() {
+  local dir
+  for dir in "${UBUNTU_DEB_DIRS[@]}"; do
+    printf '%s\n' "$dir"
+    if [[ $dir = "systemd" ]]; then
+      printf '%s\n' "$UBUNTU_SYSTEMD_SIBLINGS_DIR"
+    fi
+  done
+
+  return 0
+}
+
 # The directories of a rhel install, one per line, in the order they are
 # installed.
 #
@@ -132,7 +160,8 @@ deb_held_version() {
 # upgraded otherwise, timesyncd with it since both are of one source. Forcing
 # it there refused nodes for nothing: DGX OS holds libudev-dev, which its
 # nvsm depends on and which pins libudev1 at exactly its version, and a bundle
-# one build ahead of such a node could only go in by taking the two away.
+# one build ahead of such a node that carried no libudev-dev could only go in
+# by taking the two away.
 #
 # The node is judged as the install leaves it once UBUNTU_REMOVED_PACKAGES are
 # gone. Removing those brings no timesyncd and takes none away: each of them

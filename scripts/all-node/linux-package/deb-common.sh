@@ -15,6 +15,11 @@
 #     one of its debs and the node holds another of the same source that the
 #     bundle does not carry and that depends on a bundled one at exactly its
 #     version. One that does not pin it that way holds nothing back
+#   - a deb under one of deb_sibling_dirs decides nothing and follows: the
+#     bundle carries it only so that a node which already holds it is not left
+#     with it pinned to a version the rest of its source has moved off, so it
+#     goes in where the node holds it and the bundled debs of its source go in,
+#     and nowhere else
 #   - what is installed at the version the bundle holds is not handed over
 #
 # Written in bash rather than reusing the python planner: an ubuntu node is not
@@ -32,6 +37,14 @@
 # declared as well, which is how the packages of kubernetes are
 deb_principals=()
 deb_principal_dirs=()
+
+# Directories of siblings: debs built from the source of a directory beside
+# them, which the installer has no use for and a node may hold all the same,
+# libudev-dev beside the libudev1 of the systemd directory. The bundle carries
+# them so that such a node can be moved whole. One is laid down only onto a
+# node that holds its name already, and only together with the bundled debs of
+# its source, in the dpkg call that lays those down
+deb_sibling_dirs=()
 
 # Names planned as if not installed, because the install removes them first
 deb_assume_absent=()
@@ -64,6 +77,19 @@ deb_is_principal() {
   real=$(realpath "$path")
   for dir in "${deb_principal_dirs[@]}"; do
     [[ $real = "$(realpath "$dir")"/* ]] && return 0
+  done
+
+  return 1
+}
+
+deb_is_sibling() {
+  local path=$1
+
+  local dir
+  local real
+  real=$(realpath -m "$path")
+  for dir in "${deb_sibling_dirs[@]}"; do
+    [[ $real = "$(realpath -m "$dir")"/* ]] && return 0
   done
 
   return 1
@@ -202,6 +228,7 @@ deb_plan() {
   local versions=()
   local sources=()
   local principals=()
+  local siblings=()
   local states=()
   local installed_versions=()
   local again_paths=()
@@ -256,9 +283,16 @@ deb_plan() {
     sources+=("$source")
     states+=("$state")
     installed_versions+=("$installed")
-    if deb_is_principal "$name" "$path"; then
+    # A sibling is neither declared nor a dependency: what the node holds of
+    # it, newer or not, keeps no source and moves none
+    if deb_is_sibling "$path"; then
+      siblings+=("true")
+      principals+=("false")
+    elif deb_is_principal "$name" "$path"; then
+      siblings+=("false")
       principals+=("true")
     else
+      siblings+=("false")
       principals+=("false")
       if [[ $state = "newer" && -z ${kept_sources["$source"]+x} ]]; then
         kept_sources["$source"]="the node holds $name $installed, newer than the bundle"
@@ -270,7 +304,8 @@ deb_plan() {
   # while the node holds another one of the same source that the bundle does
   # not carry, which depends on one of the bundled names at exactly its old
   # version and which nothing would move along. One that depends on it loosely,
-  # or not at all, is not broken by the upgrade and holds nothing back
+  # or not at all, is not broken by the upgrade and holds nothing back. Nor does
+  # one the bundle carries as a sibling: that one moves along
   local -A in_bundle=()
   local i
   for i in "${!paths[@]}"; do
@@ -294,7 +329,7 @@ deb_plan() {
   local stranded
   local pinned
   for i in "${!paths[@]}"; do
-    [[ ${principals[$i]} = "true" || ${states[$i]} != "older" ]] && continue
+    [[ ${principals[$i]} = "true" || ${siblings[$i]} = "true" || ${states[$i]} != "older" ]] && continue
     [[ -n ${kept_sources["${sources[$i]}"]+x} ]] && continue
     stranded=""
     for node_name in ${node_by_source["${sources[$i]}"]-}; do
@@ -311,24 +346,67 @@ deb_plan() {
     fi
   done
 
+  # Decided before anything is printed, since a sibling waits on the rest of
+  # its source, whichever of them was given first
+  local actions=()
+  local reasons=()
+  local -A moved_sources=()
   for i in "${!paths[@]}"; do
     name=${names[$i]}
     version=${versions[$i]}
-    if [[ ${states[$i]} = "same" ]]; then
-      printf 'skip\t%s\t%s\n' "${paths[$i]}" "$name $version is installed"
-    elif [[ ${principals[$i]} = "true" ]]; then
-      printf 'install\t%s\t%s\n' "${paths[$i]}" "declared by the release"
-    elif [[ ${states[$i]} = "newer" ]]; then
-      printf 'skip\t%s\t%s\n' "${paths[$i]}" "the node holds $name ${installed_versions[$i]}, newer than $version"
-    elif [[ -n ${kept_sources["${sources[$i]}"]+x} ]]; then
-      printf 'skip\t%s\t%s\n' "${paths[$i]}" "source ${sources[$i]} is kept: ${kept_sources["${sources[$i]}"]}"
-    else
-      if [[ ${states[$i]} = "absent" ]]; then
-        printf 'install\t%s\t%s\n' "${paths[$i]}" "not installed"
-      else
-        printf 'install\t%s\t%s\n' "${paths[$i]}" "upgrades ${installed_versions[$i]}"
-      fi
+    if [[ ${siblings[$i]} = "true" ]]; then
+      actions+=("")
+      reasons+=("")
+      continue
     fi
+    if [[ ${states[$i]} = "same" ]]; then
+      actions+=("skip")
+      reasons+=("$name $version is installed")
+    elif [[ ${principals[$i]} = "true" ]]; then
+      actions+=("install")
+      reasons+=("declared by the release")
+    elif [[ ${states[$i]} = "newer" ]]; then
+      actions+=("skip")
+      reasons+=("the node holds $name ${installed_versions[$i]}, newer than $version")
+    elif [[ -n ${kept_sources["${sources[$i]}"]+x} ]]; then
+      actions+=("skip")
+      reasons+=("source ${sources[$i]} is kept: ${kept_sources["${sources[$i]}"]}")
+    elif [[ ${states[$i]} = "absent" ]]; then
+      actions+=("install")
+      reasons+=("not installed")
+    else
+      actions+=("install")
+      reasons+=("upgrades ${installed_versions[$i]}")
+    fi
+    [[ ${actions[$i]} = "install" ]] && moved_sources["${sources[$i]}"]=1
+  done
+
+  # A sibling goes in where the node holds it and the bundled debs of its
+  # source are going in, up or down as they go: it is built at their version
+  # and pins one of them to it, so it follows them either way. A node that does
+  # not hold it is not given it, and a node whose source stays where it is
+  # keeps the sibling that fits it
+  for i in "${!paths[@]}"; do
+    [[ ${siblings[$i]} = "true" ]] || continue
+    name=${names[$i]}
+    version=${versions[$i]}
+    if [[ ${states[$i]} = "same" ]]; then
+      actions[i]="skip"
+      reasons[i]="$name $version is installed"
+    elif [[ ${states[$i]} = "absent" ]]; then
+      actions[i]="skip"
+      reasons[i]="the node does not hold $name, and a sibling of source ${sources[$i]} goes in only onto a node that holds it"
+    elif [[ -n ${moved_sources["${sources[$i]}"]+x} ]]; then
+      actions[i]="install"
+      reasons[i]="the node holds it at ${installed_versions[$i]} and source ${sources[$i]} moves, so it moves along"
+    else
+      actions[i]="skip"
+      reasons[i]="nothing of source ${sources[$i]} goes in, so $name ${installed_versions[$i]} of the node stays with it"
+    fi
+  done
+
+  for i in "${!paths[@]}"; do
+    printf '%s\t%s\t%s\n' "${actions[$i]}" "${paths[$i]}" "${reasons[$i]}"
   done
   for i in "${!again_paths[@]}"; do
     printf 'skip\t%s\t%s\n' "${again_paths[$i]}" "${again_reasons[$i]}"
@@ -377,13 +455,17 @@ deb_plan_install() {
 # What is already installed at the bundled version goes by in silence: an
 # update finds most of the bundle that way, and the lines that matter would
 # drown among them. A copy of a deb that another directory also holds says
-# which directory hands it over. The rest is the node keeping its own, and why
+# which directory hands it over. A sibling the node never held is the bundle
+# carrying more than this node asks of it, which is most siblings on most
+# nodes, and goes by in silence too. The rest is the node keeping its own, and
+# why
 deb_say_skipped() {
   local path=$1
   local reason=$2
 
   case $reason in
     *" is installed") ;;
+    "the node does not hold "*) ;;
     *" is planned as "*) msg "[INFO] $(basename "$path") is handed over with another directory: $reason" ;;
     *) msg "[INFO] Keeping what the node holds instead of $(basename "$path"): $reason" ;;
   esac
@@ -596,7 +678,10 @@ deb_test_problems() {
 # before it left. Prints what apt refuses or would remove, under the directory
 # whose turn it is, and fails when there is any. Why each directory is tried
 # with every one before it is said at rpm_test_in_turn of rpm-common.sh: dpkg
-# is handed one directory at a time just as rpm is.
+# is handed one directory at a time just as rpm is. A directory of siblings is
+# the exception and has no turn of its own: its debs go to dpkg with the
+# directory before them, and tried a turn later, apt would be asked about a
+# libudev1 that moved without the libudev-dev laid down in the same call.
 #
 #   deb_test_in_turn <removed name>... -- <deb files, a directory after another>
 deb_test_in_turn() {
@@ -612,12 +697,20 @@ deb_test_in_turn() {
   local report=""
   local i
   local dir
+  local turn_dir=""
   local problems
   local line
   local fresh
   for ((i = 0; i < ${#files[@]}; i++)); do
     dir=$(dirname "${files[$i]}")
-    [[ $((i + 1)) -lt ${#files[@]} && $(dirname "${files[$((i + 1))]}") = "$dir" ]] && continue
+    # The directory a turn is said under is the one its siblings follow
+    if [[ -z $turn_dir ]] || ! deb_is_sibling "${files[$i]}"; then
+      turn_dir=$dir
+    fi
+    if [[ $((i + 1)) -lt ${#files[@]} ]]; then
+      [[ $(dirname "${files[$((i + 1))]}") = "$dir" ]] && continue
+      deb_is_sibling "${files[$((i + 1))]}" && continue
+    fi
 
     problems=$(deb_test_problems "${removed[@]}" -- "${files[@]:0:$((i + 1))}") && continue
 
@@ -628,7 +721,8 @@ deb_test_in_turn() {
       fresh+="$line"$'\n'
     done <<< "$problems"
     said+="$problems"$'\n'
-    [[ -n $fresh ]] && report+="  directory[\"$(basename "$dir")\"]:"$'\n'"$fresh"
+    [[ -n $fresh ]] && report+="  directory[\"$(basename "$turn_dir")\"]:"$'\n'"$fresh"
+    turn_dir=""
   done
 
   [[ -z $said ]] && return 0

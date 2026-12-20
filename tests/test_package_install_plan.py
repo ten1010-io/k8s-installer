@@ -566,13 +566,196 @@ def test_a_node_with_a_whole_timesyncd_keeps_a_systemd_newer_than_the_bundle(hos
     assert set(deb_actions(result).values()) == {"skip"}
 
 
-# What check-packages.sh says of a package that keeps the bundle out: the
-# version it can be brought up to from a repository, read from the bundle
+# The siblings of the systemd directory: the other debs of its source, which
+# the bundle carries so that a node holding one is moved whole
+SIBLINGS_PLAN_SCRIPT = SYSTEMD_PLAN_SCRIPT + """
+deb_sibling_dirs=(systemd-siblings)
+"""
+
+
+def lay_siblings_down(host, version="255.4-1ubuntu8.19"):
+    for name in ("libudev-dev", "libsystemd-dev", "systemd-coredump"):
+        host.deb(f"systemd-siblings/{name}.deb", name, version, source="systemd")
+
 
 def hold_libudev_dev(host, version):
     host.installed("libudev-dev", version, source="systemd", depends=f"libudev1 (= {version})")
     host.installed("nvsm", "25.03.5", depends="libudev-dev, python3")
 
+
+def test_a_sibling_the_node_holds_moves_with_its_source_and_the_others_stay_out(host):
+    # The node of DGX OS again, against a bundle that carries the siblings:
+    # libudev-dev no longer holds the source back, and goes up with libudev1
+    lay_systemd_down(host)
+    lay_siblings_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.18")
+    hold_libudev_dev(host, "255.4-1ubuntu8.18")
+
+    result = host.run("deb-common.sh", SIBLINGS_PLAN_SCRIPT + "deb_plan systemd/*.deb systemd-siblings/*.deb")
+
+    actions = deb_actions(result)
+    assert {path: action for path, action in actions.items() if path.startswith("systemd/")} == {
+        f"systemd/{name}.deb": "install" for name in SYSTEMD_FAMILY}
+    assert actions["systemd-siblings/libudev-dev.deb"] == "install"
+    assert actions["systemd-siblings/libsystemd-dev.deb"] == "skip"
+    assert actions["systemd-siblings/systemd-coredump.deb"] == "skip"
+    assert "is kept" not in result.stdout
+    assert "the node does not hold libsystemd-dev" in result.stdout
+
+
+def test_a_sibling_goes_to_dpkg_in_the_call_of_the_systemd_directory(host):
+    lay_systemd_down(host)
+    lay_siblings_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.18")
+    hold_libudev_dev(host, "255.4-1ubuntu8.18")
+
+    result = host.run("deb-common.sh", SIBLINGS_PLAN_SCRIPT + """
+        deb_assume_absent=()
+        deb_plan_install systemd/*.deb systemd-siblings/*.deb
+        deb_install_planned systemd --force-confnew -- systemd/*.deb systemd-siblings/*.deb
+        echo "installed=$deb_installed_count"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    [call] = host.calls()
+    assert call.startswith("-i --force-confnew ")
+    assert set(call.split()[2:]) == {f"systemd/{name}.deb" for name in SYSTEMD_FAMILY} | {
+        "systemd-siblings/libudev-dev.deb"}
+    assert "installed=7" in result.stdout
+    # A sibling the node never held is not something it keeps, and is not said
+    assert "libsystemd-dev" not in result.stderr
+    assert "systemd-coredump" not in result.stderr
+
+
+def test_a_sibling_stays_with_a_source_the_node_keeps(host):
+    # The node holds its systemd newer than the bundle, and libudev-dev with it
+    lay_systemd_down(host)
+    lay_siblings_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.20")
+    hold_libudev_dev(host, "255.4-1ubuntu8.20")
+
+    result = host.run("deb-common.sh", SIBLINGS_PLAN_SCRIPT + "deb_plan systemd/*.deb systemd-siblings/*.deb")
+
+    assert set(deb_actions(result).values()) == {"skip"}
+    assert "nothing of source systemd goes in, so libudev-dev 255.4-1ubuntu8.20 of the node stays with it" \
+        in result.stdout
+
+
+def test_a_sibling_the_bundle_does_not_carry_still_keeps_the_source_and_the_carried_one_with_it(host):
+    # systemd-container is of the source, pins systemd, and is not in this
+    # bundle: the source stays, and libudev-dev, which the bundle does carry,
+    # is not laid down onto a libudev1 that did not move
+    lay_systemd_down(host)
+    lay_siblings_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.18")
+    hold_libudev_dev(host, "255.4-1ubuntu8.18")
+    host.installed("systemd-container", "255.4-1ubuntu8.18", source="systemd",
+                   depends="systemd (= 255.4-1ubuntu8.18)")
+
+    result = host.run("deb-common.sh", SIBLINGS_PLAN_SCRIPT + "deb_plan systemd/*.deb systemd-siblings/*.deb")
+
+    assert set(deb_actions(result).values()) == {"skip"}
+    # Named alone: libudev-dev is carried, so it is not what would be left
+    assert "would leave systemd-container of the node" in result.stdout
+
+
+def test_a_sibling_follows_a_forced_systemd_down(host):
+    # No timesyncd, so the bundle's systemd goes in over a newer one, and the
+    # libudev-dev pinned to the newer libudev1 goes down beside it
+    lay_systemd_down(host)
+    lay_siblings_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.20", without=("systemd-timesyncd",))
+    host.installed("chrony", "4.5-1ubuntu4.2")
+    hold_libudev_dev(host, "255.4-1ubuntu8.20")
+
+    result = host.run("deb-common.sh", SIBLINGS_PLAN_SCRIPT + "deb_plan systemd/*.deb systemd-siblings/*.deb")
+
+    actions = deb_actions(result)
+    assert all(actions[f"systemd/{name}.deb"] == "install" for name in SYSTEMD_FAMILY)
+    assert actions["systemd-siblings/libudev-dev.deb"] == "install"
+    assert actions["systemd-siblings/systemd-coredump.deb"] == "skip"
+
+
+def test_a_bundle_without_the_siblings_directory_is_planned_as_it_was(host):
+    # Every bundle made before there were siblings: the directory is named to
+    # the plan and is not there
+    lay_systemd_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.18")
+    hold_libudev_dev(host, "255.4-1ubuntu8.18")
+
+    with_siblings_named = host.run("deb-common.sh", SIBLINGS_PLAN_SCRIPT + "deb_plan systemd/*.deb")
+    without = host.run("deb-common.sh", SYSTEMD_PLAN_SCRIPT + "deb_plan systemd/*.deb")
+
+    assert with_siblings_named.returncode == 0, with_siblings_named.stderr
+    assert with_siblings_named.stdout == without.stdout
+    assert set(deb_actions(without).values()) == {"skip"}
+    assert "source systemd is kept" in without.stdout
+
+
+def test_the_siblings_are_tried_in_the_turn_of_the_systemd_directory(host):
+    # dpkg is handed them in one call, so apt is asked about them in one
+    # transaction: tried a turn apart, it would plan to remove libudev-dev
+    (host.bin / "apt-get").write_text(APT_GET_STUB)
+    (host.bin / "apt-get").chmod(0o755)
+    Path(str(host.status) + ".apt").write_text("Remv nvsm [25.03.5]\n")
+
+    result = host.run("deb-common.sh", """
+        deb_sibling_dirs=(systemd-siblings)
+        if problems=$(deb_test_in_turn ntp chrony -- nfs-common/nfs-common.deb systemd/libudev1.deb systemd/udev.deb \
+                        systemd-siblings/libudev-dev.deb dbus/dbus.deb); then
+          echo "installable"
+        fi
+        printf '%s\n' "$problems"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ['  directory["nfs-common"]:', "Remv nvsm [25.03.5]"]
+    tried = [call.split(" install ")[1] for call in host.calls()]
+    assert tried == [
+        "nfs-common/nfs-common.deb",
+        "nfs-common/nfs-common.deb systemd/libudev1.deb systemd/udev.deb systemd-siblings/libudev-dev.deb",
+        "nfs-common/nfs-common.deb systemd/libudev1.deb systemd/udev.deb systemd-siblings/libudev-dev.deb "
+        "dbus/dbus.deb"]
+
+
+def test_what_apt_refuses_for_the_siblings_is_said_under_the_systemd_directory(host):
+    (host.bin / "apt-get").write_text("""#!/usr/bin/env bash
+[[ " $* " = *" systemd-siblings/libudev-dev.deb "* ]] && echo "Remv nvsm [25.03.5]"
+exit 0
+""")
+    (host.bin / "apt-get").chmod(0o755)
+
+    result = host.run("deb-common.sh", """
+        deb_sibling_dirs=(systemd-siblings)
+        if problems=$(deb_test_in_turn -- nfs-common/nfs-common.deb systemd/libudev1.deb \
+                        systemd-siblings/libudev-dev.deb); then
+          echo "installable"
+        fi
+        printf '%s\n' "$problems"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ['  directory["systemd"]:', "Remv nvsm [25.03.5]"]
+
+
+def test_the_siblings_are_planned_straight_after_the_systemd_directory(host):
+    result = host.run("package-sets.sh", """
+        ubuntu_planned_deb_dirs
+        echo "--"
+        printf '%s\n' "${UBUNTU_DEB_DIRS[@]}"
+    """)
+
+    assert result.returncode == 0, result.stderr
+    planned, _, installed = result.stdout.partition("--\n")
+    planned, installed = planned.split(), installed.split()
+    assert planned[planned.index("systemd") + 1] == "systemd-siblings"
+    # Never a directory dpkg is handed by itself
+    assert "systemd-siblings" not in installed
+    assert [name for name in planned if name != "systemd-siblings"] == installed
+
+
+# What check-packages.sh says of a package that keeps the bundle out: the
+# version it can be brought up to from a repository, read from the bundle
 
 def lay_libudev1_down(host, version="255.4-1ubuntu8.19"):
     host.deb(f"systemd/libudev1_{version}_amd64.deb", "libudev1", version, source="systemd")

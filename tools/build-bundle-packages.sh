@@ -185,11 +185,18 @@ parse_params "$@"
 # for every ubuntu, so every os of a family downloads the same files; each os
 # directory still downloads its own rather than copying a neighbour's, since a
 # copy is the step that goes stale when the pins move
+#
+# An ubuntu gets one directory more, which is no closure at all: the siblings
+# of the systemd directory, every other deb the repository builds from the
+# source of systemd, at the version that directory came out at. Said where
+# they are fetched (fetch_systemd_siblings)
 DOCKER_RPM_REPO_URL="https://download.docker.com/linux/rhel/docker-ce.repo"
 DOCKER_DEB_REPO_URL="https://download.docker.com/linux/ubuntu"
 K8S_REPO_URL="https://pkgs.k8s.io/core:/stable:"
 NVIDIA_REPO_URL="https://nvidia.github.io/libnvidia-container"
 K8S_PACKAGE_NAMES=(kubeadm kubelet kubectl cri-tools kubernetes-cni)
+# UBUNTU_SYSTEMD_SIBLINGS_DIR of scripts/all-node/linux-package/package-sets.sh
+SYSTEMD_SIBLINGS_DIR="systemd-siblings"
 NVIDIA_PACKAGE_NAMES=(libnvidia-container1 libnvidia-container-tools nvidia-container-toolkit nvidia-container-toolkit-base)
 
 # The directories are resolved in the order the node installs them, each one
@@ -280,6 +287,7 @@ main() {
 
   union_baselines
   [[ $family = "rpm" ]] && verify_union_rpm
+  [[ $family = "deb" ]] && fetch_systemd_siblings
 
   fetch_k8s_packages
   fetch_nvidia_packages
@@ -1110,6 +1118,99 @@ package_name_of() {
   rpm) rpm -qp --queryformat '%{NAME}' "$file" 2>/dev/null ;;
   deb) dpkg-deb -f "$file" Package ;;
   esac
+}
+
+# The siblings of the systemd directory: every deb the repository builds from
+# the source of systemd that no directory carries, at the version the systemd
+# directory came out at, in a directory of their own beside it.
+#
+# Nothing the installer lays down needs one of them, which is why no closure
+# brought them. A node may hold some all the same, and each depends on a deb of
+# the systemd directory at exactly its version - libudev-dev on libudev1,
+# libsystemd-dev on libsystemd0, systemd-coredump on systemd - so dpkg can not
+# move that directory on such a node without leaving them broken, and the
+# install has to keep the node's systemd or refuse the node. DGX OS is such a
+# node: its nvsm depends on libudev-dev. With the sibling in the bundle the
+# node script moves it in the dpkg call that moves the rest (deb_sibling_dirs
+# of deb-common.sh), and only onto a node that already holds it.
+#
+# That last part is why these are fetched bare, with no closure of their own.
+# A node that holds libudev-dev holds what libudev-dev depends on, and what
+# moves between two builds of one version is the debs of its own source, which
+# are the systemd directory and these. Were a build to ask for something
+# more, the node script has apt try the whole of it before anything is
+# changed, and refuses the node there.
+#
+# The names are read from the Source field of what the repositories serve, as
+# apt-cache dumpavail prints it. Not from apt-cache showsrc, which answers only
+# where a source index is configured, and an image has none (a DGX OS node
+# answered nothing); and not from a list written here, which is right until
+# the next release splits a package off, the way 24.04 split systemd-resolved.
+# dumpavail prints the candidate of every package, and the systemd directory
+# holds the candidate, so the version is asked for by equality: a name the
+# repository builds at another version, or for another architecture than this
+# one, is not a sibling of what the bundle carries
+fetch_systemd_siblings() {
+  local systemd_deb
+  systemd_deb=$(compgen -G "$out_path/systemd/systemd_*.deb" | head -1 || true)
+  if [[ -z $systemd_deb ]]; then
+    msg "[INFO] $SYSTEMD_SIBLINGS_DIR: the systemd directory holds no systemd, so there is nothing to carry siblings of"
+    return 0
+  fi
+
+  local version
+  local source
+  version=$(dpkg-deb -f "$systemd_deb" Version)
+  source=$(dpkg-deb -f "$systemd_deb" Source)
+  source=${source%% (*}
+  [[ -z $source ]] && source="systemd"
+
+  # What a directory already carries is no sibling, whichever directory it is
+  local -A carried=()
+  local file
+  for file in "$out_path"/*/*.deb; do
+    [[ -e $file ]] || continue
+    carried[$(dpkg-deb -f "$file" Package)]=1
+  done
+
+  local names
+  names=$(apt-cache dumpavail | awk -v RS= -F'\n' -v want="$source" -v version="$version" -v arch="$deb_arch" '
+    {
+      name = ""; from = ""; built = ""; of = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^Package: /) name = substr($i, 10)
+        else if ($i ~ /^Source: /) from = substr($i, 9)
+        else if ($i ~ /^Version: /) built = substr($i, 10)
+        else if ($i ~ /^Architecture: /) of = substr($i, 15)
+      }
+      # "Source: systemd (255.4-1ubuntu8)" where the source was built at
+      # another version, and no field at all where the source is the package
+      sub(/ .*/, "", from)
+      if (from == "") from = name
+      if (from == want && built == version && (of == arch || of == "all")) print name
+    }' | sort -u)
+
+  local target="$out_path/$SYSTEMD_SIBLINGS_DIR"
+  mkdir -p "$target"
+
+  local name
+  local count=0
+  while read -r name; do
+    [[ -z $name || -n ${carried[$name]-} ]] && continue
+    (cd "$target" && apt-get -q download -o APT::Sandbox::User=root "$name=$version" >/dev/null) ||
+      die "[ERROR] Fail to download package[\"$name=$version\"], a sibling of systemd"
+    count=$((count + 1))
+  done <<< "$names"
+
+  # A source of systemd always builds more than a closure takes, libudev-dev
+  # for one, so none at all is the repositories not offering source at the
+  # version the systemd directory holds: the candidate moved between the
+  # closure and here, or the directory was not filled with the candidate. A
+  # bundle made that way would read as one that simply has no siblings
+  [[ $count -gt 0 ]] ||
+    die "[ERROR] No sibling of systemd found: the repositories offer no other package of source[\"$source\"] at version[\"$version\"], which is what directory[\"systemd\"] holds"
+
+  return 0
 }
 
 # The kubernetes packages of every minor of the window, one directory per
