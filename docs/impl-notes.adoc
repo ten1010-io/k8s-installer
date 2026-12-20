@@ -4414,10 +4414,79 @@ gmp-devel 도 뺍니다. 그런데 같은 `devel` 디렉토리의 `nettle-devel`
   실제로는 막는 것이 없었습니다. 이제 `ubuntu_plan_dirs` 가 dpkg 에 넘기기 전에 `deb_require_installable` 로
   묻습니다. rpm 은 이 경우를 스스로 거부하므로 rhel 쪽은 그대로입니다.
 
-systemd 디렉토리는 원칙(principal) 디렉토리라 노드가 pin 을 쥐고 있어도 번들 버전으로 들어갑니다. 그래서
-`libsystemd-dev`·`libudev-dev` 는 지우라는 처방이 나옵니다. 반면 `libdbus-1-dev` 처럼 원칙이 아닌 소스를
-pin 하는 패키지는 계획기가 그 소스를 노드 버전으로 두므로 거부 사유가 아닙니다. 노드가 다른 까닭으로
-거부될 때 지우면 번들이 들어온다는 말이 함께 붙을 뿐입니다.
+이때 systemd 디렉토리는 언제나 원칙(principal) 디렉토리여서 노드가 pin 을 쥐고 있어도 번들 버전으로
+들어갔습니다. 그래서 `libsystemd-dev`·`libudev-dev` 는 지우라는 처방이 나왔습니다. 반면 `libdbus-1-dev` 처럼
+원칙이 아닌 소스를 pin 하는 패키지는 계획기가 그 소스를 노드 버전으로 두므로 거부 사유가 아닙니다. 노드가 다른
+까닭으로 거부될 때 지우면 번들이 들어온다는 말이 함께 붙을 뿐입니다. systemd 가 원칙인 노드는 그 뒤로
+좁혀졌습니다(<<systemd 는 시간 서비스가 없는 노드에만 밀어 넣습니다>>).
+
+==== systemd 는 시간 서비스가 없는 노드에만 밀어 넣습니다
+
+2026-12-13, 실물 DGX B200(DGX OS 7.5.0 = Ubuntu 24.04.4)에서 `setup-k8s-installer.yml` 이 노드를 거절했습니다.
+
+----
+apt refuses the packages of the bundle ... Remv nvsm, Remv libudev-dev
+----
+
+그 노드는 systemd 계열을 `255.4-1ubuntu8.18` 로 들고 있었고 번들의 `systemd` 디렉토리는 `8.19` 열한 개였습니다.
+DGX OS 가 기본으로 넣는 `nvsm` 이 `libudev-dev` 에 기대고, `libudev-dev` 는 `libudev1 (= 자기 버전)` 을 요구합니다.
+번들은 `libudev-dev` 를 싣지 않으니 `libudev1` 만 올리면 그것이 깨지고, apt 는 둘을 지우는 계획을 냅니다.
+
+계획기에는 이 경우를 위한 규칙이 이미 있었습니다. 번들이 싣지 않는 노드의 패키지가 번들의 것을 `=` 로 묶고
+있으면 그 소스를 통째로 노드 버전으로 둡니다. 그런데 그 규칙은 원칙에는 적용되지 않고, 우분투의 systemd
+디렉토리는 두 곳(`install-packages.sh` 의 `setup_deb_plan_args`, `check-packages.sh`)에서 무조건 원칙이었습니다.
+
+systemd 를 원칙으로 둔 까닭은 하나였습니다. `setup-ntp-client.sh` 는 우분투의 시간을 `systemd-timesyncd` 로
+돌리고, timesyncd 는 systemd 와 한 소스에서 나와 정확히 같은 버전을 원합니다. EC2 의 우분투 이미지처럼
+timesyncd 대신 chrony 를 싣고 나오는 노드는 설치가 chrony 를 지운 뒤 번들의 timesyncd 를 받아야 하는데, 노드의
+systemd 가 번들보다 한 빌드 높으면 계획기가 소스를 노드대로 두면서 timesyncd 도 빼 버려 시간 서비스가 없는
+노드가 됩니다(24.04.5 에서 `Unit file systemd-timesyncd.service does not exist`). 폐쇄망에서는 다른 timesyncd 를
+구할 길도 없습니다. 번들의 systemd 버전에 기대는 곳이 그 밖에 있는지 스크립트·플레이북·도구를 훑었고, 없었습니다.
+
+그러면 그 까닭이 없는 노드에는 밀어 넣을 이유도 없습니다. **`systemd-timesyncd` 가 설치되어 있고 그 버전이 노드의
+`systemd` 와 같으면** 시간 서비스는 이미 온전하므로 systemd 디렉토리를 원칙에서 빼고 여느 의존처럼 계획합니다.
+
+[cols="2,3"]
+|===
+|노드 |systemd 디렉토리
+
+|timesyncd 없음, 또는 systemd 와 버전이 다름
+|원칙. 번들 버전으로 들어갑니다(높으면 내려갑니다). 전과 같습니다
+
+|timesyncd 온전, systemd 가 번들보다 높음
+|노드 것을 둡니다
+
+|timesyncd 온전, 번들보다 낮고, 번들에 없는 패키지가 `=` 로 묶음
+|소스를 통째로 노드 것으로 둡니다. DGX OS 가 여기입니다
+
+|timesyncd 온전, 번들보다 낮고, 묶는 것이 없음
+|번들 버전으로 올립니다. timesyncd 도 같은 디렉토리라 함께 올라갑니다
+|===
+
+판단은 `package-sets.sh` 의 `ubuntu_systemd_is_principal` 하나이고 설치와 점검이 같이 부릅니다. 둘이 따로 판단하면
+점검이 통과시킨 노드를 설치가 거부하게 됩니다. 노드는 설치가 `ntp`·`chrony` 를 지운 뒤의 모습으로 봅니다. 그 둘과
+timesyncd 는 모두 `time-daemon` 을 제공하면서 충돌하므로 한 노드에 같이 있지 않고, 지운다고 timesyncd 가 생기거나
+사라지지 않습니다. 그래서 실제로 보는 것은 지우는 목록에 timesyncd 가 들어 있느냐뿐입니다.
+
+노드 것을 두었을 때 번들의 다른 디렉토리가 그보다 높은 systemd 빌드를 요구한다면, `deb_test_in_turn` 의 apt
+시뮬레이션이 아무것도 바꾸기 전에 그것을 말합니다. 조용히 어긋난 채 깔리지는 않습니다.
+
+원칙인 노드가 같은 거절을 만났을 때를 위해 처방도 한 줄 늘었습니다. 거절의 원인이 된 노드 패키지가 번들의
+패키지를 `=` 로 묶고 둘이 한 소스에서 나왔으면, `check-packages.sh` 가 번들이 그 소스를 싣는 버전을 읽어
+`apt-get install libudev-dev=255.4-1ubuntu8.19` 처럼 말합니다(`deb-common.sh` 의 `deb_pin_fix_version`). 저장소에
+닿는 노드만 쓸 수 있는 길이고, `nvsm` 처럼 지울 수 없는 것이 기대고 있을 때는 이쪽뿐입니다. 그 장비는 그날 손으로
+그렇게 해서 넘어갔습니다.
+
+이 줄은 **번들이 노드보다 높을 때만** 나옵니다. 원칙인 노드의 systemd 가 번들보다 높으면 번들은 내려가는데, 그
+버전의 `libudev-dev` 만 달라고 하면 apt 는 `libudev1` 을 노드 버전에 둔 채 묶임을 거절합니다. `8.19` 를 든 노드에
+`8.18` 번들을 주고 재 보니 `apt-get install libudev-dev=255.4-1ubuntu8.18` 은 저장소가 그 빌드를 아직 내놓는데도
+`Depends: libudev1 (= 255.4-1ubuntu8.18) but 255.4-1ubuntu8.19 is to be installed` 로 끝났습니다. 통하지 않는 처방은
+말하지 않고, 그 노드에는 지우라는 말만 남습니다.
+
+확인한 것은 `tests/test_package_install_plan.py` 의 계획 시험까지입니다(온전한 노드는 원칙이 아님, 그 노드가
+`libudev-dev` 를 낮은 빌드로 들고 있으면 소스를 두고 apt 를 부를 일도 없음, timesyncd 가 없거나 버전이 어긋난
+노드는 여전히 원칙, 묶는 것이 없으면 올림, 높으면 둠). 실물 노드나 EC2 에서 고친 뒤의 설치를 다시 돌리지는
+않았습니다.
 
 ==== 실측 (2026-12-05, EC2)
 
@@ -6014,7 +6083,9 @@ ubuntu24.04/aarch64 와 파일 67개가 전부 같습니다. DGX 쪽이 번들�
 
 === 재지 못한 것
 
-얹은 스택은 ISO 로 설치한 DGX OS 가 아닙니다. 패키지 집합이 얼마나 다른지는 모릅니다. EC2 는 DGX 플랫폼이
+얹은 스택은 ISO 로 설치한 DGX OS 가 아닙니다. 패키지 집합이 얼마나 다른지는 모릅니다. 다른 점 하나는 실물에서
+나왔습니다. DGX OS 7.5.0 의 B200 은 `nvsm` 과 그것이 기대는 `libudev-dev` 를 들고 있었고, 그 때문에 번들의 systemd
+가 거절됐습니다(<<systemd 는 시간 서비스가 없는 노드에만 밀어 넣습니다>>). EC2 는 DGX 플랫폼이
 아니어서 `nv-iommu` 가 첫 부팅에 쓰는 `/etc/default/grub.d/iommu.cfg`(B200·H100 계열의 `iommu=pt`,
 GB200 의 `init_on_alloc=0 numa_balancing=disable ...`)가 생기지 않았고, 그것이 `setup-vfio-pci.sh` 가
 소유하는 인자와 만나는 자리는 실물에서만 볼 수 있습니다. aarch64 의 `nvidia-64k` 커널(페이지 64K,

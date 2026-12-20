@@ -16,10 +16,10 @@ RHEL_ERASED_PACKAGES=(systemd-timesyncd ntp chrony podman runc systemd-container
 
 # What an ubuntu install removes before it lays the bundle down: the time
 # services that are not systemd-timesyncd, which is the one setup-ntp-client.sh
-# runs on an ubuntu. systemd-timesyncd itself is left where it is: the systemd
-# directory carries it and goes in at its version (setup_deb_plan_args of
-# install-packages.sh), so there is nothing a removal would do that the install
-# does not
+# runs on an ubuntu. systemd-timesyncd itself is left where it is: a node that
+# holds it whole keeps it, and a node that does not is given the one of the
+# systemd directory (ubuntu_systemd_is_principal below), so there is nothing a
+# removal would do that the install does not
 UBUNTU_REMOVED_PACKAGES=(ntp chrony)
 
 # The directories of an ubuntu, in the order the dependencies between them want
@@ -95,4 +95,63 @@ deb_is_installed() {
   local name=$1
 
   dpkg-query -W -f='${db:Status-Abbrev}\n' "$name" 2>/dev/null | grep -q '^ii'
+}
+
+# The version of a deb the node holds installed, by its name and whichever
+# architecture it is of, or nothing
+deb_held_version() {
+  local name=$1
+
+  dpkg-query -W -f='${db:Status-Abbrev}\t${Version}\n' "$name" 2>/dev/null |
+    awk -F'\t' '$1 ~ /^ii/ { print $2; exit }'
+
+  return 0
+}
+
+# Whether the systemd directory of an ubuntu is a principal one on this node,
+# which is to say whether the systemd of the bundle goes in at its version
+# whatever the node holds, downgrade and all. install-packages.sh and
+# check-packages.sh both ask here, so that the preflight and the install give
+# one answer.
+#
+# What the bundle's systemd is forced for is the time service and nothing
+# else. setup-ntp-client.sh runs the time of an ubuntu on systemd-timesyncd,
+# which is built from systemd and wants it at exactly its version, and the
+# only timesyncd an offline node can be given is the one of the bundle. So a
+# node without a timesyncd that fits its systemd gets the whole directory at
+# the bundle's version: an image that ships chrony instead, as the ubuntu
+# images of ec2 do, would otherwise end the install with chrony removed, the
+# bundle's timesyncd kept out with a systemd one build newer, and no time
+# service at all.
+#
+# A node that holds systemd-timesyncd installed at the version of its systemd
+# already has that time service whole, and nothing asks for the build of the
+# bundle on it. Its systemd directory is planned as any other dependency
+# (deb_plan of deb-common.sh): kept where the node holds it newer, kept where
+# moving it would strand a package of the node the bundle does not carry, and
+# upgraded otherwise, timesyncd with it since both are of one source. Forcing
+# it there refused nodes for nothing: DGX OS holds libudev-dev, which its
+# nvsm depends on and which pins libudev1 at exactly its version, and a bundle
+# one build ahead of such a node could only go in by taking the two away.
+#
+# The node is judged as the install leaves it once UBUNTU_REMOVED_PACKAGES are
+# gone. Removing those brings no timesyncd and takes none away: each of them
+# and timesyncd provide time-daemon and conflict with it, so a node holds one
+# of them at most, and the timesyncd asked about here is one that stays. That
+# leaves only the list itself to look at: were systemd-timesyncd ever put on
+# it, no node would hold one by the time the bundle is laid down
+ubuntu_systemd_is_principal() {
+  local removed
+  for removed in "${UBUNTU_REMOVED_PACKAGES[@]}"; do
+    [[ $removed = "systemd" || $removed = "systemd-timesyncd" ]] && return 0
+  done
+
+  local systemd_version
+  local timesyncd_version
+  systemd_version=$(deb_held_version systemd)
+  timesyncd_version=$(deb_held_version systemd-timesyncd)
+
+  [[ -n $timesyncd_version && $timesyncd_version = "$systemd_version" ]] && return 1
+
+  return 0
 }

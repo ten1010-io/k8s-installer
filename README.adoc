@@ -2672,6 +2672,16 @@ RHEL 9.8 에서 첫 설치·워커 추가·ki cp 노드 추가로 돌렸습니�
 DGX OS 와 Grace Blackwell(GB200) 실물, 그리고 DGX 가 스스로 쓰는 부팅 인자(`iommu=pt` 등)가 `vfio_pci_device_ids`
 와 만나는 자리는 아직 검증하지 않았습니다.
 
+실물 DGX B200(DGX OS 7.5.0, Ubuntu 24.04.4)에서는 `setup-k8s-installer.yml` 의 패키지 점검이 `Remv nvsm`,
+`Remv libudev-dev` 를 대며 노드를 거절했습니다. DGX OS 가 기본으로 넣는 `nvsm` 이 `libudev-dev` 에 기대고,
+`libudev-dev` 는 `libudev1` 을 자기 버전에 묶습니다. 그 노드의 systemd 계열은 번들보다 한 빌드 낮았고, 번들은
+`libudev-dev` 를 싣지 않으므로 번들의 systemd 가 들어가려면 그 둘이 빠져야 했습니다. 이제 `systemd-timesyncd` 를
+자기 systemd 와 같은 버전으로 이미 들고 있는 Ubuntu 노드에는 번들의 systemd 를 밀어 넣지 않습니다. 그런 노드는
+자기 systemd 를 그대로 두고 설치가 진행됩니다. 번들의 systemd 가 들어가는 노드(`systemd-timesyncd` 가 없는
+이미지)에서 같은 거절을 만나면, 번들이 노드보다 높을 때 점검이 `apt-get install libudev-dev=<번들의 버전>` 을 함께 말합니다. 저장소에 닿는
+노드라면 그렇게 올려 두면 됩니다. 그 장비는 그때 Ubuntu 저장소에서 `libudev-dev` 를 손으로 올려 넘어갔고, 고친
+뒤의 동작을 그 장비에서 다시 돌려 보지는 않았습니다. 까닭은 link:docs/impl-notes.adoc[구현 노트]에 있습니다.
+
 === 아키텍처
 
 // check-release-docs reads the table below and compares it against every architecture

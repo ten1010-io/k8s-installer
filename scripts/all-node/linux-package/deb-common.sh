@@ -123,6 +123,75 @@ deb_installed_version() {
   return 0
 }
 
+# The version a deb of the node can be brought up to for the bundle to go in
+# beside it, or nothing where there is no such version.
+#
+#   deb_pin_fix_version <name> -- <deb files of the bundle>
+#
+# A package that keeps the bundle out does so by depending on a bundled one at
+# exactly the version the node holds, and where the two are built from one
+# source - libudev-dev beside libudev1, python3.10-dev beside python3.10 - they
+# are built at one version, so the version the bundle carries the one at is the
+# version the other has to follow it to. The bundle does not carry that one, or
+# the node would not have been refused for it; a repository of the os does.
+#
+# Only upward. Where the bundle carries the source older than the node holds
+# it, which is a node the systemd of the bundle is forced down onto, the same
+# version of the package is no way out: apt asked for it alone leaves the
+# bundled one where the node holds it and refuses the pin ("libudev-dev :
+# Depends: libudev1 (= 255.4-1ubuntu8.18) but 255.4-1ubuntu8.19 is to be
+# installed"), even where a repository still serves that build. Nothing is
+# printed there, and the node is left with what is said of removing it
+deb_pin_fix_version() {
+  local name=$1
+  shift
+  [[ ${1-} = "--" ]] && shift
+
+  local held=""
+  local status
+  local version
+  while IFS=$'\t' read -r status version; do
+    [[ $status = ii* ]] || continue
+    held=$version
+    break
+  done < <(dpkg-query -W -f='${db:Status-Abbrev}\t${Version}\n' "$name" 2>/dev/null || true)
+  [[ -n $held ]] || return 0
+
+  local node_source=""
+  local depends=""
+  local listed_source
+  local listed_name
+  local listed_depends
+  while IFS=$'\t' read -r listed_source listed_name status listed_depends; do
+    [[ $listed_name = "$name" && $status = ii* ]] || continue
+    node_source=${listed_source:-$listed_name}
+    depends=$listed_depends
+    break
+  done < <(dpkg-query -W -f='${source:Package}\t${Package}\t${db:Status-Abbrev}\t${Pre-Depends}, ${Depends}\n' 2>/dev/null || true)
+  [[ -n $node_source ]] || return 0
+
+  local pinned
+  local file
+  local package
+  local arch
+  local source
+  for pinned in $(deb_exact_depends "$depends"); do
+    for file in "$@"; do
+      [[ ${file##*/} = "${pinned}_"* ]] || continue
+      IFS=$'\t' read -r package version arch source < <(dpkg-deb -W --showformat='${Package}\t${Version}\t${Architecture}\t${Source}\n' "$file" 2>/dev/null || true) || true
+      source=${source%% (*}
+      [[ -z $source ]] && source=$package
+      [[ $package = "$pinned" && $source = "$node_source" && -n $version ]] || continue
+      if dpkg --compare-versions "$held" lt "$version"; then
+        echo "$version"
+      fi
+      return 0
+    done
+  done
+
+  return 0
+}
+
 # One line per deb, tab separated: "install" or "skip", the path, and why.
 # Every deb is read first, so that a source package kept for one of its debs is
 # kept for all of them whichever order they come in. A path given twice is
@@ -421,7 +490,7 @@ deb_require_installable() {
   return 0
 }
 
-DEB_REMOVED_ADVICE="A package apt would remove (Remv) depends on a version of something the bundle replaces. Remove it if the node does not need it"
+DEB_REMOVED_ADVICE="A package apt would remove (Remv) depends on a version of something the bundle replaces. Remove it if the node does not need it, or bring it to the version the bundle carries that something at, from a repository of the os"
 
 # Has apt simulate what it is given, the arguments of apt-get after -s, on the
 # node as it is and with no repository: no sources, no package lists and no

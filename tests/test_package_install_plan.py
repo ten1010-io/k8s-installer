@@ -460,6 +460,176 @@ def test_dpkg_options_go_before_the_debs(host):
     assert "installed=1" in result.stdout
 
 
+# The systemd directory of an ubuntu as install-packages.sh and
+# check-packages.sh plan it: a principal one only on a node that has no
+# systemd-timesyncd fitting its systemd, which both ask of package-sets.sh
+SYSTEMD_FAMILY = ("systemd", "systemd-sysv", "systemd-timesyncd", "udev", "libudev1", "libsystemd0")
+
+SYSTEMD_PLAN_SCRIPT = """
+source "$LIB/package-sets.sh"
+deb_principal_dirs=()
+if ubuntu_systemd_is_principal; then
+  deb_principal_dirs+=(systemd)
+fi
+deb_assume_absent=("${UBUNTU_REMOVED_PACKAGES[@]}")
+"""
+
+
+def lay_systemd_down(host, version="255.4-1ubuntu8.19"):
+    for name in SYSTEMD_FAMILY:
+        host.deb(f"systemd/{name}.deb", name, version, source="systemd")
+
+
+def hold_systemd(host, version, without=()):
+    for name in SYSTEMD_FAMILY:
+        if name in without:
+            continue
+        pin = "libsystemd0" if name == "systemd" else "libudev1" if name == "udev" else "systemd"
+        host.installed(name, version, source="systemd", depends=f"libc6 (>= 2.38), {pin} (= {version})")
+
+
+def test_the_systemd_of_the_bundle_is_not_forced_onto_a_node_whose_timesyncd_is_whole(host):
+    hold_systemd(host, "255.4-1ubuntu8.18")
+
+    result = host.run("package-sets.sh", 'ubuntu_systemd_is_principal && echo "forced" || echo "left to the plan"')
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "left to the plan"
+
+
+@pytest.mark.parametrize("holds", [
+    # the ubuntu images of ec2: chrony, and no timesyncd
+    [("systemd", "255.4-1ubuntu8.20"), ("chrony", "4.5-1ubuntu4.2")],
+    # a timesyncd the systemd of the node has moved away from
+    [("systemd", "255.4-1ubuntu8.20"), ("systemd-timesyncd", "255.4-1ubuntu8.18")],
+    # a minimal install with no time service at all
+    [("systemd", "255.4-1ubuntu8.18")],
+])
+def test_the_systemd_of_the_bundle_is_forced_onto_a_node_without_a_timesyncd_that_fits(host, holds):
+    lay_systemd_down(host)
+    for name, version in holds:
+        host.installed(name, version, source="systemd" if name.startswith("systemd") else None)
+
+    result = host.run("deb-common.sh", SYSTEMD_PLAN_SCRIPT + "deb_plan systemd/*.deb")
+
+    # Every deb of the directory, over a newer systemd as much as over none
+    assert set(deb_actions(result).values()) == {"install"}
+    assert "declared by the release" in result.stdout
+
+
+def test_a_node_with_a_whole_timesyncd_keeps_its_systemd_for_a_package_that_pins_it(host):
+    # DGX OS 7.5.0 on a DGX B200: the systemd family one build behind the
+    # bundle, and libudev-dev, which nvsm depends on, pinned to its libudev1.
+    # Forced, the bundle's libudev1 could only go in with libudev-dev and nvsm
+    # taken away, and apt refused the node
+    lay_systemd_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.18")
+    host.installed("libudev-dev", "255.4-1ubuntu8.18", source="systemd",
+                   depends="libudev1 (= 255.4-1ubuntu8.18)")
+    host.installed("nvsm", "25.03.5", depends="libudev-dev, python3")
+    (host.bin / "apt-get").write_text(APT_GET_STUB)
+    (host.bin / "apt-get").chmod(0o755)
+
+    plan = host.run("deb-common.sh", SYSTEMD_PLAN_SCRIPT + "deb_plan systemd/*.deb")
+    install = host.run("deb-common.sh", SYSTEMD_PLAN_SCRIPT + """
+        deb_assume_absent=()
+        deb_require_installable "${UBUNTU_REMOVED_PACKAGES[@]}" -- systemd/*.deb
+        echo "installable"
+    """)
+
+    assert set(deb_actions(plan).values()) == {"skip"}
+    assert "source systemd is kept" in plan.stdout
+    assert "libudev-dev" in plan.stdout
+    # Nothing goes in, so there is nothing for apt to refuse
+    assert install.returncode == 0, install.stderr
+    assert "installable" in install.stdout
+    assert host.calls() == []
+
+
+def test_a_node_with_a_whole_timesyncd_and_nothing_pinned_is_upgraded_with_it(host):
+    lay_systemd_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.18")
+
+    result = host.run("deb-common.sh", SYSTEMD_PLAN_SCRIPT + "deb_plan systemd/*.deb")
+
+    assert set(deb_actions(result).values()) == {"install"}
+    assert "upgrades 255.4-1ubuntu8.18" in result.stdout
+    assert "declared by the release" not in result.stdout
+
+
+def test_a_node_with_a_whole_timesyncd_keeps_a_systemd_newer_than_the_bundle(host):
+    lay_systemd_down(host)
+    hold_systemd(host, "255.4-1ubuntu8.20")
+
+    result = host.run("deb-common.sh", SYSTEMD_PLAN_SCRIPT + "deb_plan systemd/*.deb")
+
+    assert set(deb_actions(result).values()) == {"skip"}
+
+
+# What check-packages.sh says of a package that keeps the bundle out: the
+# version it can be brought up to from a repository, read from the bundle
+
+def hold_libudev_dev(host, version):
+    host.installed("libudev-dev", version, source="systemd", depends=f"libudev1 (= {version})")
+    host.installed("nvsm", "25.03.5", depends="libudev-dev, python3")
+
+
+def lay_libudev1_down(host, version="255.4-1ubuntu8.19"):
+    host.deb(f"systemd/libudev1_{version}_amd64.deb", "libudev1", version, source="systemd")
+    host.deb(f"systemd/systemd_{version}_amd64.deb", "systemd", version)
+
+
+def test_a_package_pinned_to_a_bundled_one_of_its_source_is_told_the_version_to_follow_it_up_to(host):
+    lay_libudev1_down(host)
+    host.installed("libudev1", "255.4-1ubuntu8.18", source="systemd")
+    hold_libudev_dev(host, "255.4-1ubuntu8.18")
+
+    result = host.run("deb-common.sh", "deb_pin_fix_version libudev-dev -- systemd/*.deb")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "255.4-1ubuntu8.19"
+
+
+def test_a_package_the_bundle_would_take_down_is_told_no_version(host):
+    # A node the systemd of the bundle is forced down onto: the libudev-dev of
+    # the bundle's build can not be had alone, and is said nothing of
+    lay_libudev1_down(host, "255.4-1ubuntu8.18")
+    host.installed("libudev1", "255.4-1ubuntu8.19", source="systemd")
+    hold_libudev_dev(host, "255.4-1ubuntu8.19")
+
+    result = host.run("deb-common.sh", "deb_pin_fix_version libudev-dev -- systemd/*.deb")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+
+
+def test_a_package_of_another_source_than_what_it_pins_is_told_no_version(host):
+    # Not built with libudev1, so the version of libudev1 says nothing of it
+    lay_libudev1_down(host)
+    host.installed("libudev1", "255.4-1ubuntu8.18", source="systemd")
+    host.installed("vendor-agent", "1.0", depends="libudev1 (= 255.4-1ubuntu8.18)")
+
+    result = host.run("deb-common.sh", "deb_pin_fix_version vendor-agent -- systemd/*.deb")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+
+
+def test_a_package_that_pins_nothing_of_the_bundle_is_told_no_version(host):
+    lay_libudev1_down(host)
+    host.installed("libudev1", "255.4-1ubuntu8.18", source="systemd")
+    host.installed("systemd-coredump", "255.4-1ubuntu8.18", source="systemd",
+                   depends="libc6 (>= 2.34), systemd-container (= 255.4-1ubuntu8.18)")
+
+    result = host.run("deb-common.sh", """
+        deb_pin_fix_version systemd-coredump -- systemd/*.deb
+        deb_pin_fix_version not-installed -- systemd/*.deb
+    """)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+
+
 # check-packages.sh asks the same library as the install, through the pieces
 # rpm_require_installable and deb_require_installable are made of, so that what
 # it says of a node is what the install would have said

@@ -516,24 +516,35 @@ ubuntu_deb_files() {
 # The packages release.yml declares, and the packages of kubernetes, go in at
 # their version whatever the node holds.
 #
-# So does the systemd directory, alone among the dependencies. The bundle names
-# systemd as a principal rather than taking what something else requires
-# (tools/build-bundle-packages.sh), and setup-ntp-client.sh runs the time of an
-# ubuntu on the systemd-timesyncd built with it, which wants systemd at exactly
-# its version. A node whose systemd is one build newer than the bundle's, an
-# image released after the bundle or a node patched since, would otherwise keep
-# its own and leave the bundle's timesyncd out; where the image ships chrony
-# instead, as the ubuntu images of ec2 do, that node would end the install with
-# no time service and no way to get one offline. The bundle's systemd is the
-# newest build of the same version the repository had when the bundle was made,
-# one build behind such a node at most, and going down to it is what every
-# install did before there was a plan. What it would break on the node is
-# found by the apt simulation of ubuntu_require_installable before anything is
-# removed
+# The systemd directory joins them on a node that has no systemd-timesyncd
+# fitting its systemd, and only there (ubuntu_systemd_is_principal of
+# package-sets.sh, which check-packages.sh asks as well). setup-ntp-client.sh
+# runs the time of an ubuntu on timesyncd, which wants systemd at exactly its
+# version, and the bundle's is the only one an offline node can be given: so
+# where the node lacks it - an image that ships chrony instead, as the ubuntu
+# images of ec2 do - the whole directory goes in at the bundle's version, down
+# from a newer systemd if it has to. The bundle's systemd is the newest build
+# of the same version the repository had when the bundle was made, one build
+# behind such a node at most, and going down to it is what every install did
+# before there was a plan. What that would break on the node is found by the
+# apt simulation of ubuntu_require_installable before anything is removed.
+#
+# A node that holds timesyncd at the version of its systemd has its time
+# service already, and the directory is planned there as the dependency it is:
+# deb_plan keeps a systemd the node holds newer, keeps one that a package of
+# the node pins and the bundle does not carry (the libudev-dev of DGX OS, which
+# its nvsm depends on), and upgrades any other. Forced onto such a node, the
+# bundle's systemd could only go in by taking those packages away, and the node
+# was refused for a time service it never lacked
 setup_deb_plan_args() {
   local os_dir=$1
 
-  deb_principal_dirs=("$k8s_packages_path" "$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")
+  deb_principal_dirs=("$k8s_packages_path")
+  if ubuntu_systemd_is_principal; then
+    deb_principal_dirs+=("$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")
+  else
+    msg "[INFO] This node holds systemd-timesyncd at the version of its systemd, so the systemd of the bundle is not forced onto it"
+  fi
   deb_principals=()
 
   local name

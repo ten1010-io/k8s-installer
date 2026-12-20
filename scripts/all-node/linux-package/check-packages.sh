@@ -159,6 +159,9 @@ report=""
 # The packages of the node that keep the bundle out, by name, and what was
 # said of each: the planner keeping a source for one, or rpm and apt naming one
 declare -A blockers=()
+# Every deb of the bundle an ubuntu was planned over, which is where the
+# version a package of the node would have to be at is read from
+ubuntu_bundled_files=()
 
 main() {
   require_directory_exists "$ki_opt_root_path"
@@ -477,6 +480,7 @@ ubuntu_check() {
     mapfile -t venv_dirs < <(venv_package_dirs "$os_dir")
     local venv_files=()
     mapfile -t venv_files < <(files_of_dirs deb "$base" "${venv_dirs[@]}")
+    ubuntu_bundled_files+=("${venv_files[@]}")
     if [[ ${#venv_files[@]} -gt 0 ]]; then
       # As setup-venv.sh plans them: every directory of it is a principal one
       deb_principal_dirs=("${venv_dirs[@]/#/$base/}")
@@ -503,11 +507,16 @@ ubuntu_check() {
   local files=()
   mapfile -t files < <(files_of_dirs deb "$base" "${dirs[@]}")
   [[ ${#files[@]} -gt 0 ]] || return 0
+  ubuntu_bundled_files+=("${files[@]}")
 
   # As install-packages.sh plans them (setup_deb_plan_args), on the node as it
-  # is once the time services it removes are gone
-  deb_principal_dirs=("$base/systemd")
+  # is once the time services it removes are gone. Whether the systemd
+  # directory is a principal one is asked where the install asks it
+  deb_principal_dirs=()
   [[ -n $k8s_dir ]] && deb_principal_dirs+=("$k8s_dir")
+  if ubuntu_systemd_is_principal; then
+    deb_principal_dirs+=("$base/systemd")
+  fi
   deb_principals=("${principals[@]}")
   deb_assume_absent=("${UBUNTU_REMOVED_PACKAGES[@]}")
   local plan
@@ -554,7 +563,12 @@ ubuntu_note_removed_blockers() {
 # One that nothing else on the node requires can be removed and the bundle
 # goes in; rpm -e --test and apt-get -s remove say whether that is so, without
 # removing anything. One that something does require is left to the site,
-# with the names that require it
+# with the names that require it. On an ubuntu the other way out is named too,
+# for a node that reaches a repository of its os: the package brought up to
+# the version the bundle carries its source at (deb_pin_fix_version of
+# deb-common.sh), which is the only way where the node needs what requires it
+# (nvsm of DGX OS requires libudev-dev). Named only where that version is
+# above the one the node holds, since a package can not be followed down
 say_blockers() {
   local os_dir=$1
 
@@ -573,6 +587,8 @@ say_blockers() {
       deb_is_installed "$name" || continue
       requirers=$(deb_apt_simulate remove "$name" 2>/dev/null | sed -n 's/^Remv \([^ :]*\).*/\1/p' | grep -vx -- "$name" | sort -u | tr '\n' ' ' || true)
     fi
+    local fix_version=""
+    [[ $os_dir = rhel* ]] || fix_version=$(deb_pin_fix_version "$name" -- "${ubuntu_bundled_files[@]}")
     echo "    package[\"$name\"]"
     local said
     while IFS= read -r said; do
@@ -586,6 +602,9 @@ say_blockers() {
       fi
     else
       echo "      It is required by ${requirers% }, so it is not removed alone. Remove those with it if the node does not need them, or give the node $name at the version the bundle carries its source"
+    fi
+    if [[ -n $fix_version ]]; then
+      echo "      The bundle carries its source at $fix_version, newer than this node holds it. Where this node reaches a repository of its os, bringing it up to that version lets the bundle in as well: apt-get install $name=$fix_version"
     fi
   done
 
