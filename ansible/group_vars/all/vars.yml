@@ -32,10 +32,11 @@ ephemeral_storage_device: null
 #
 # The directory has to exist, on an ext4 or xfs filesystem other than the root
 # filesystem that /etc/fstab mounts at boot, without ro, noexec, nosuid, nodev
-# or _netdev. Its kubelet, pod-logs and containerd subdirectories are used and
-# have to be empty or absent; a reset empties those three and leaves everything
-# else in the directory alone. Keep it out of ki_var_root_path and
-# docker_root_path, which a reset removes whole
+# or _netdev there or in that line, and an xfs has to be one made with ftype=1.
+# Its kubelet, pod-logs and containerd subdirectories are used and have to be
+# empty or absent; a reset empties those three and leaves everything else in the
+# directory alone. It is refused inside docker_root_path, which a reset removes
+# whole, and inside ki_var_root_path, which is the installer's own
 #
 # kubelet sizes and evicts by the whole filesystem, so what else is kept on it
 # counts against the pods. Like the device, it is only applied while a node is

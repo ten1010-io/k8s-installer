@@ -193,7 +193,11 @@ clear_subdirectories() {
   local left
   left=$(findmnt -rno TARGET | grep "^$mount_path/" || true)
   if [[ $of_device != "true" && -n $left ]]; then
-    die "[ERROR] Still mounted under[\"$mount_path\"]: ${left//$'\n'/, }. Unmount them and reset again"
+    local error_msg="[ERROR] Still mounted under[\"$mount_path\"]: ${left//$'\n'/, }."
+    error_msg+=" Unmount them at the paths named here and reset again."
+    error_msg+=" The mount path only receives the mounts of the directory behind it,"
+    error_msg+=" so the ones made under that directory stay up and need not be touched"
+    die "$error_msg"
   fi
 
   local entry
@@ -244,9 +248,14 @@ remove_mount_path() {
   # With a directory behind it, the mount path is the whole directory of the
   # site for as long as the bind mount is up, and the check above is all that
   # says it is not. rmdir removes the mount point when it is one and nothing
-  # when it is not
+  # when it is not.
+  #
+  # It may not be there at all: a node that was never set up gets here too, when
+  # one of the three paths is a mount point of the site's own making
   if [[ $of_device != "true" ]]; then
-    rmdir "$mount_path"
+    if [[ -d $mount_path ]]; then
+      rmdir "$mount_path"
+    fi
 
     return 0
   fi

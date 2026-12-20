@@ -1420,6 +1420,21 @@ class VarsModel(BaseModel):
             raise ValueError("ephemeral_storage_device is set as well. A node is given one of them")
         return path
 
+    # A reset removes docker_root_path whole and the services of the installer
+    # remove their directories of ki_var_root_path, which is after the reset of
+    # the ephemeral storage has emptied its three subdirectories and left the
+    # rest of the directory for the site to keep
+    @field_validator("ephemeral_storage_path")
+    @classmethod
+    def outside_what_a_reset_removes(cls, path: Optional[PurePosixPath], info) -> Optional[PurePosixPath]:
+        if path is None:
+            return path
+        for name in ("ki_var_root_path", "docker_root_path"):
+            root = info.data.get(name)
+            if root is not None and (path == root or root in path.parents):
+                raise ValueError(f"path is inside {name}[\"{root}\"], which a reset removes")
+        return path
+
     internal_network_subnets: list[IPv4Network]
 
     internal_network_extra_zone: Optional[

@@ -4,13 +4,15 @@ SCRIPT_DIR_PATH=$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)
 
 print_usage() {
   cat <<EOF
-Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--device path | --path path] [--mount-path path]
+Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] [--device path | --path path] [--mount-path path] [--docker-root-path path] [--var-root-path path]
 Available options:
 -h, --help      Print this help and exit
 -v, --verbose   Print script debug info
 --device        Block device that holds the ephemeral storage of the node
 --path          Directory of a filesystem that is already mounted, in place of a device
---mount-path    Directory the device is mounted at
+--mount-path    Directory the device is mounted at, or the directory bind mounted
+--docker-root-path  docker_root_path of the node, which the directory of --path is refused inside
+--var-root-path     ki_var_root_path of the node, which the directory of --path is refused inside
 EOF
   exit
 }
@@ -19,6 +21,8 @@ parse_params() {
   device=""
   path=""
   mount_path=""
+  docker_root_path=""
+  var_root_path=""
 
   while :; do
     case "${1-}" in
@@ -38,6 +42,16 @@ parse_params() {
     --mount-path)
       [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
       mount_path="${2-}"
+      shift
+      ;;
+    --docker-root-path)
+      [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
+      docker_root_path="${2-}"
+      shift
+      ;;
+    --var-root-path)
+      [[ -z "${2-}" ]] && die "[ERROR] Missing required value for option: ${1-}"
+      var_root_path="${2-}"
       shift
       ;;
     -?*) die "[ERROR] Unknown option: $1" ;;
@@ -133,6 +147,7 @@ main() {
   fi
 
   require_block_device
+  require_not_configured_from_directory
 
   # Checked before the guards below, so that a repeated run against a node that is
   # already set up is a no op rather than a failure
@@ -215,7 +230,14 @@ require_directory() {
 }
 
 # Neither inside nor around the mount path and the three paths that are bind
-# mounted, which would mount the directory into itself
+# mounted, which would mount the directory into itself.
+#
+# Nor inside the two roots a reset does not leave to the site: it removes
+# docker_root_path whole, after the reset of the ephemeral storage has emptied
+# the three subdirectories and left the rest of the directory for the site to
+# keep, and ki_var_root_path is where the installer keeps its own.
+# validate-hostvars.py refuses the same, but it runs after this, when the mounts
+# are up and the node is one that neither a second run nor a reset takes
 require_directory_apart() {
   local other
   for other in "$mount_path" "$KUBELET_PATH" "$POD_LOGS_PATH" "$CONTAINERD_PATH"; do
@@ -223,6 +245,29 @@ require_directory_apart() {
       die "[ERROR] Directory[\"$path\"] holds or is inside[\"$other\"], which this mounts onto"
     fi
   done
+
+  require_directory_outside "docker_root_path" "$docker_root_path" "which a reset removes"
+  require_directory_outside "ki_var_root_path" "$var_root_path" "which the installer keeps its own data in"
+
+  return 0
+}
+
+# The root is followed through its links, as the directory already was by
+# require_directory: a docker_root_path that is a link to the disk of the site
+# is that disk
+require_directory_outside() {
+  local name=$1
+  local root=$2
+  local reason=$3
+
+  [[ -z $root ]] && return 0
+
+  local real_root
+  real_root=$(realpath -m "$root")
+
+  if [[ $path = "$real_root" || $path = "$real_root"/* ]]; then
+    die "[ERROR] Directory[\"$path\"] is inside ${name}[\"$root\"], $reason. Give a directory outside it"
+  fi
 
   return 0
 }
@@ -244,6 +289,20 @@ require_configured_from_directory_or_not_at_all() {
   local error_msg="[ERROR] Ephemeral storage is already set up from[\"$source\"], not from directory[\"$path\"]."
   error_msg+=" Take the node out with remove-node and add it back with add-node"
   [[ -n $source && $source != "$path" ]] && die "$error_msg"
+
+  return 0
+}
+
+# The other way round. A node that keeps its ephemeral storage in a directory
+# has all four mounts up, which is all is_configured asks, and would be reported
+# as set up from the device it was never given
+require_not_configured_from_directory() {
+  local source
+  source=$(configured_source)
+
+  local error_msg="[ERROR] Ephemeral storage is already set up from directory[\"$source\"], not from device[\"$device\"]."
+  error_msg+=" Take the node out with remove-node and add it back with add-node"
+  [[ $source = /* ]] && die "$error_msg"
 
   return 0
 }
@@ -270,7 +329,11 @@ require_nothing_half_set_up() {
 # directory of the root filesystem is still the root filesystem. ext4 or
 # xfs, which is what containerd is run on; that also leaves out anything reached
 # over the network and anything kept in memory. Mounted without ro, noexec,
-# nosuid or nodev, since the root filesystems of the containers run from here.
+# nosuid or nodev, since the root filesystems of the containers run from here,
+# and neither does its line of /etc/fstab say so: that line is what the next
+# boot mounts it by, whatever a remount has made of it since. An xfs made with
+# ftype=0, as old ones were, hands out no file types, and the overlay
+# snapshotter of containerd does not run on it.
 #
 # And mounted by a line of /etc/fstab, without _netdev. The bind mount waits for
 # the filesystem at boot through the unit systemd makes of that line; a
@@ -299,6 +362,33 @@ require_directory_filesystem() {
     die "[ERROR] Filesystem[\"$fs_target\"] has no line in $FSTAB_PATH. It has to be mounted from there at boot, before the bind mounts"
   [[ ,$fstab_options, = *,_netdev,* ]] &&
     die "[ERROR] Filesystem[\"$fs_target\"] is mounted with option[\"_netdev\"] in $FSTAB_PATH. Give a directory of a local disk"
+  for option in ro noexec nosuid nodev; do
+    [[ ,$fstab_options, = *,$option,* ]] &&
+      die "[ERROR] Filesystem[\"$fs_target\"] is mounted with option[\"$option\"] in $FSTAB_PATH, which containers can not run under after a reboot"
+  done
+
+  if [[ $fs_type = xfs ]]; then
+    require_xfs_file_types "$fs_target"
+  fi
+
+  return 0
+}
+
+# xfs_info is of xfsprogs, which a node that mounts an xfs made elsewhere need
+# not have. Without it the question can not be asked, and the run goes on and
+# says so rather than refuse a filesystem that is most likely fine
+require_xfs_file_types() {
+  local fs_target=$1
+
+  if ! command -v xfs_info > /dev/null 2>&1; then
+    msg "[WARN] No xfs_info on this node, so whether filesystem[\"$fs_target\"] was made with ftype=1 is not checked"
+    return 0
+  fi
+
+  local naming
+  naming=$(xfs_info "$fs_target" 2>/dev/null | grep -o 'ftype=[01]') || naming=""
+  [[ $naming = "ftype=0" ]] &&
+    die "[ERROR] Filesystem[\"$fs_target\"] is an xfs made with ftype=0, which the overlay snapshotter of containerd does not run on. Give a directory of another filesystem"
 
   return 0
 }

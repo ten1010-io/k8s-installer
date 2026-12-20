@@ -142,6 +142,27 @@ def test_a_device_and_a_directory_for_the_ephemeral_storage_are_refused(hostvars
     assert "ansible_host" not in report
 
 
+def test_a_directory_for_the_ephemeral_storage_inside_the_docker_root_is_refused(hostvars):
+    hostvars["node2"]["docker_root_path"] = "/data/docker"
+    hostvars["node2"]["ephemeral_storage_path"] = "/data/docker/k8s"
+
+    assert_refused(hostvars, naming="docker_root_path")
+
+
+def test_a_directory_for_the_ephemeral_storage_inside_the_var_root_is_refused(hostvars):
+    hostvars["node2"]["ki_var_root_path"] = "/data/k8s-installer"
+    hostvars["node2"]["ephemeral_storage_path"] = "/data/k8s-installer/k8s"
+
+    assert_refused(hostvars, naming="ki_var_root_path")
+
+
+def test_a_directory_for_the_ephemeral_storage_beside_the_docker_root_is_accepted(hostvars):
+    hostvars["node2"]["docker_root_path"] = "/data/docker"
+    hostvars["node2"]["ephemeral_storage_path"] = "/data/docker-k8s"
+
+    assert_accepted(hostvars)
+
+
 def test_handing_over_every_gpu_without_naming_a_device_is_refused(hostvars):
     hostvars["node2"]["gpu_passthrough"] = True
     hostvars["node2"]["vfio_pci_device_ids"] = []
