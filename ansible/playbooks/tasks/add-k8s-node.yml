@@ -156,12 +156,45 @@
           shell: "rm -f {{ ki_tmp_join_credentials_src_path }}"
           delegate_to: localhost
 
+        # The etcd member kubeadm added before the join failed, if it is a
+        # learner or never started, taken out on a node that stays. The script
+        # says what it found and exits 0, and failed_when keeps a node that can
+        # not be reached from replacing the failure of the join with its own,
+        # and ignore_unreachable the same for a node that does not answer at all.
+        # See scripts/k8s-node/remove-etcd-member-of-failed-join.sh
+        - name: Execute remove-etcd-member-of-failed-join.sh
+          shell: >-
+            sudo {{ ki_opt_scripts_path }}/k8s-node/remove-etcd-member-of-failed-join.sh {{ vars_path_arg }}
+            --peer-ip {{ internal_network_interfaces[0]['ip'] }}
+          delegate_to: "{{ ki_standing_k8s_cp_nodes | first }}"
+          register: etcd_cleanup_result
+          failed_when: false
+          ignore_unreachable: true
+
+        # kubeadm writes the etcd manifest of the node before it waits for the
+        # member to start, so a join that fails there leaves the manifest of a
+        # member that is now gone. backup-etcd.sh tells a node that is being
+        # removed and holds no etcd by that manifest, and with it left the
+        # remove-node.yml this run sends the operator to asks the node for a
+        # quorum it can not have and stops. Taken away only when the node is
+        # known to hold no member, and kubelet then stops the etcd it started
+        - name: "Delete the etcd manifest the failed join left on the node[\"{{ inventory_hostname }}\"]"
+          shell: "sudo rm -f {{ k8s_manifests_path }}/etcd.yaml"
+          when: (etcd_cleanup_result.stdout | default('') | trim) in ['removed', 'absent']
+          failed_when: false
+          ignore_unreachable: true
+
         - name: Stop the run
           fail:
-            msg: >-
+            msg: |-
               Joining the k8s control plane node failed, see the failed task
               above. The join credentials were deleted from every node and from
-              this node
+              this node.
+
+              Etcd: {{ (etcd_cleanup_result.stderr | default('') | trim) or (etcd_cleanup_result.msg | default('not asked')) }}
+
+              Take the node out with remove-node.yml -e node={{ inventory_hostname }}
+              before adding it again
 
       always:
         - name: Delete temporary join-credentials.yml file
