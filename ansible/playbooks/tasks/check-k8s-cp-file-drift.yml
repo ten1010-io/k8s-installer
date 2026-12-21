@@ -67,7 +67,7 @@
           set_fact:
             cp_file_drift_report: "{{ shell_result.stdout | trim }}"
 
-        - name: Report control plane nodes running something other than the file they hold
+        - name: Report control plane nodes running something other than the k8s_cp_extra_files they hold
           debug:
             msg: "{{ shell_result.stdout_lines }}"
           when: cp_file_drift_report | length > 0
@@ -85,10 +85,14 @@
     # also what a check that did not run looks like. Someone who has just
     # restarted an apiserver and come back to confirm it is owed the difference -
     # which is the other half of this condition, since a play that checked no
-    # node at all has nothing to say either
-    - name: Report that every control plane node is running the files it holds
+    # node at all has nothing to say either.
+    #
+    # Named for what was compared, the files of k8s_cp_extra_files. The static pod
+    # manifests are not among them, and "the files it holds" read as a verdict on
+    # a hand-edited etcd.yaml or kube-apiserver.yaml too, which this never looks at
+    - name: Report that every control plane node is running the k8s_cp_extra_files it holds
       debug:
-        msg: "[INFO] Every control plane node is running the files it holds"
+        msg: "[INFO] Every control plane node is running the k8s_cp_extra_files it holds (static pod manifests are not compared)"
       run_once: true
       when:
         - cp_file_drift_reports | length > 0
