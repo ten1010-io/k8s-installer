@@ -20,9 +20,11 @@
         - name: Execute delete-node.sh
           shell: >-
             sudo {{ ki_opt_scripts_path }}/k8s-node/delete-node.sh {{ vars_path_arg }}
-            {% for ip in ((hostvars[target_nodes | first]['internal_network_interfaces'] | default([]) | map(attribute='ip') | list)
-                + ([hostvars[target_nodes | first]['ansible_host']] if hostvars[target_nodes | first]['ansible_host'] is defined else [])) | unique %}--peer-ip {{ ip | quote }} {% endfor %}
+            {% for ip in ((node_vars['internal_network_interfaces'] | default([]) | map(attribute='ip') | list)
+                + ([node_vars['ansible_host']] if node_vars['ansible_host'] is defined else [])) | unique %}--peer-ip {{ ip | quote }} {% endfor %}
           register: shell_result
+          vars:
+            node_vars: "{{ hostvars[target_nodes | first] }}"
 
         # A forced drain writes out which pods no controller owns and which
         # budgets it went past before it deletes them, and a shell task keeps
