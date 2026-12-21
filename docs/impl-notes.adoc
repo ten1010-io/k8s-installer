@@ -4221,7 +4221,7 @@ apt 라서 rhel 쪽 함정 넷 중 둘만 남습니다. **버전**은 `apt-cache
 `--no-install-recommends` 가 `install_weak_deps=False` 자리입니다.
 
 디렉토리 목록은 22.04 와 24.04 가 같고, 26.04 는 `systemd` 뒤에 `chrony` 하나가 더 있습니다
-(`install-packages.sh` 의 `ubuntu_deb_dirs`; 아래 26.04 절). GA 가
+(`package-sets.sh` 의 `ubuntu_deb_dirs`; 아래 26.04 절). 어느 판이든 `systemd-siblings` 가 `systemd` 바로 뒤에 계획됩니다(`ubuntu_planned_deb_dirs`). GA 가
 이미 최신으로 들고 있는 대표는 디렉토리가 아예 없고 (24.04 의 `iptables`, `ethtool`) 노드
 스크립트가 그것을 건너뜁니다 — `dpkg -R -i` 는 deb 없는 디렉토리를 에러로 봅니다. python
 디렉토리는 `setup-venv.sh` 가 까는 순서대로 (22.04: `python3.10`, `python3`,

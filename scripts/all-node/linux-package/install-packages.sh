@@ -653,7 +653,9 @@ setup_deb_plan_args() {
   deb_principal_dirs=("$k8s_packages_path")
   if ubuntu_systemd_is_principal "$os_dir"; then
     deb_principal_dirs+=("$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")
-  elif [[ $os_dir != "ubuntu26.04" ]]; then
+  elif [[ $os_dir = "ubuntu26.04" ]]; then
+    msg "[INFO] 26.04 keeps its time on chrony, so the systemd of the bundle is not forced onto it"
+  else
     msg "[INFO] This node holds systemd-timesyncd at the version of its systemd, so the systemd of the bundle is not forced onto it"
   fi
   deb_principals=()
