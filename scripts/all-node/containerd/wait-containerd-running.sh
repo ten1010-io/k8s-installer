@@ -104,6 +104,7 @@ main() {
 
   wait_containerd_up
   require_device_ownership_as_declared
+  require_image_pull_progress_timeout_as_declared
 
   return 0
 }
@@ -132,6 +133,47 @@ require_device_ownership_as_declared() {
     die "[ERROR] containerd of this node runs with device_ownership_from_security_context[$got] and variable[\"containerd_device_ownership_from_security_context\"] is $want"
 
   msg "[INFO] containerd of this node answers and runs with device_ownership_from_security_context[$got]"
+
+  return 0
+}
+
+# crictl info does not carry the settings of the image service, so this one is
+# read from containerd config dump: the configuration containerd reads, from the
+# files it was just restarted with, rather than one asked of the running daemon.
+# Its own default prints as 5m0s where a site may write 5m, so both sides are
+# compared in seconds, and a value neither side can read in seconds fails.
+# Empty leaves the default of containerd, which is not checked
+require_image_pull_progress_timeout_as_declared() {
+  local want
+  want=$($yq_cmd '.containerd_image_pull_progress_timeout // ""' < "$vars_path")
+  [[ -n $want ]] || return 0
+
+  local got
+  got=$(containerd config dump 2>/dev/null | grep -oP "^\s*image_pull_progress_timeout\s*=\s*['\"]\K[^'\"]+" | head -1) || true
+
+  local got_seconds
+  got_seconds=$(duration_to_seconds "$got")
+  [[ -n $got_seconds && $got_seconds = $(duration_to_seconds "$want") ]] ||
+    die "[ERROR] containerd of this node runs with image_pull_progress_timeout[${got:-unknown}] and variable[\"containerd_image_pull_progress_timeout\"] is $want"
+
+  msg "[INFO] containerd of this node runs with image_pull_progress_timeout[$got]"
+
+  return 0
+}
+
+# Seconds of a go duration of hours, minutes and seconds (1h30m, 5m0s). A part
+# of another unit makes it print nothing, which then matches nothing
+duration_to_seconds() {
+  local rest=$1 total=0 n unit
+  while [[ $rest =~ ^([0-9]+)([hms])(.*)$ ]]; do
+    n=${BASH_REMATCH[1]} unit=${BASH_REMATCH[2]} rest=${BASH_REMATCH[3]}
+    case $unit in
+      h) total=$((total + 10#$n * 3600)) ;;
+      m) total=$((total + 10#$n * 60)) ;;
+      s) total=$((total + 10#$n)) ;;
+    esac
+  done
+  [[ -z $rest ]] && echo "$total"
 
   return 0
 }
