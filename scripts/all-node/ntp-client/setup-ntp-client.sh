@@ -71,6 +71,7 @@ parse_params "$@"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -116,6 +117,11 @@ main() {
     exit 0
   fi
 
+  if [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    ubuntu2604_setup
+    exit 0
+  fi
+
   if [[ $os_distribution = "rhel" && $os_major_version = "8" && $os_minor_version -le "$RHEL8_SUPPORTED_MINOR_VERSION" ]]; then
     rhel8_setup
     exit 0
@@ -144,6 +150,16 @@ ubuntu2404_setup() {
   create_timesyncd_conf_file
   systemctl enable systemd-timesyncd
   systemctl restart systemd-timesyncd
+}
+
+# 26.04 keeps its time on the chrony its image ships, and install-packages.sh
+# takes systemd-timesyncd off rather than chrony. The chrony of ubuntu reads
+# /etc/chrony/chrony.conf and runs as unit chrony, of which chronyd is an alias
+# that systemctl enable refuses
+ubuntu2604_setup() {
+  create_ubuntu_chrony_conf_file
+  systemctl enable chrony
+  systemctl restart chrony
 }
 
 rhel8_setup() {
@@ -212,6 +228,18 @@ create_chrony_conf_file() {
   touch "$tmp_file_path"
   $yq_cmd -o json -i ".ntp_servers = $ntp_servers" "$tmp_file_path"
   $jinja2_cmd --format yaml -o "/etc/chrony.conf" "$SCRIPT_DIR_PATH"/templates/chrony.conf.j2 "$tmp_file_path"
+  rm "$tmp_file_path"
+}
+
+create_ubuntu_chrony_conf_file() {
+  local ntp_servers
+  ntp_servers=$(ntp_servers_of_this_node)
+
+  local tmp_file_path
+  tmp_file_path="$ki_tmp_root_path"/tmp-templates-vars.yml
+  touch "$tmp_file_path"
+  $yq_cmd -o json -i ".ntp_servers = $ntp_servers" "$tmp_file_path"
+  $jinja2_cmd --format yaml -o "/etc/chrony/chrony.conf" "$SCRIPT_DIR_PATH"/templates/chrony-ubuntu.conf.j2 "$tmp_file_path"
   rm "$tmp_file_path"
 }
 

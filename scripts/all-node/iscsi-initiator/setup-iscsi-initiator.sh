@@ -81,6 +81,7 @@ source "$SCRIPT_DIR_PATH"/iscsi-initiator-common.sh
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -153,6 +154,11 @@ main() {
     exit 0
   fi
 
+  if [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    ubuntu2604_setup
+    exit 0
+  fi
+
   if [[ $os_distribution = "rhel" && $os_major_version = "8" && $os_minor_version -le "$RHEL8_SUPPORTED_MINOR_VERSION" ]]; then
     rhel8_setup
     exit 0
@@ -176,6 +182,10 @@ ubuntu2204_setup() {
 }
 
 ubuntu2404_setup() {
+  apply
+}
+
+ubuntu2604_setup() {
   apply
 }
 

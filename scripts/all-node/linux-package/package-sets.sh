@@ -38,17 +38,75 @@ UBUNTU_DEB_DIRS=(nfs-common systemd dbus pigz slirp containerd iptables ebtables
 # siblings has no such directory, which reads as one that holds nothing
 UBUNTU_SYSTEMD_SIBLINGS_DIR="systemd-siblings"
 
-# The directories whose debs an ubuntu install plans, one per line, in the
-# order it lays them down: UBUNTU_DEB_DIRS, with the siblings of systemd
-# straight after the directory they go to dpkg with
+# 26.04 keeps its time the other way round. Its images run chrony, and
+# ubuntu-minimal depends on "chrony | time-daemon", so setup-ntp-client.sh runs
+# the time of 26.04 on that chrony and the bundle carries it in a directory of
+# its own, after systemd. What goes is every other time-daemon the node holds
+# (ubuntu2604_time_daemons_to_replace): systemd-timesyncd on a node upgraded
+# from 24.04 or given it by hand, ntpsec, openntpd. 26.04 has no ntp package
+UBUNTU2604_DEB_DIRS=(nfs-common systemd chrony dbus pigz slirp containerd iptables ebtables conntrack nftables docker nvidia-container-toolkit ethtool socat open-iscsi multipath-tools sg3-utils lsscsi)
+
+# What the install of the ubuntu named takes off the node before it lays the
+# bundle down, one per line. 26.04 swaps them for the chrony of the bundle in
+# one apt transaction (ubuntu2604_replace_time_daemons of install-packages.sh)
+ubuntu_removed_packages() {
+  local os_dir=$1
+
+  if [[ $os_dir = "ubuntu26.04" ]]; then
+    ubuntu2604_time_daemons_to_replace
+  else
+    printf '%s\n' "${UBUNTU_REMOVED_PACKAGES[@]}"
+  fi
+
+  return 0
+}
+
+# Every package of the node that provides time-daemon other than chrony, one per
+# line. Read from what is installed rather than named, since anything that
+# provides it conflicts with chrony the same way
+ubuntu2604_time_daemons_to_replace() {
+  # "time-daemon" among "foo, time-daemon (= 1)", with commas put around the
+  # field. In a variable, since bash reads a parenthesis written in place as
+  # its own
+  local provides_re=',[[:space:]]*time-daemon[[:space:]]*[,(]'
+  local status
+  local name
+  local provides
+  while IFS=$'\t' read -r status name provides; do
+    [[ $status = ii* && $name != "chrony" ]] || continue
+    [[ ,$provides, =~ $provides_re ]] && echo "$name"
+  done < <(dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Provides}\n' 2>/dev/null || true)
+
+  return 0
+}
+
+# The directories of the ubuntu named, one per line, in the order they are
+# installed
+ubuntu_deb_dirs() {
+  local os_dir=$1
+
+  if [[ $os_dir = "ubuntu26.04" ]]; then
+    printf '%s\n' "${UBUNTU2604_DEB_DIRS[@]}"
+  else
+    printf '%s\n' "${UBUNTU_DEB_DIRS[@]}"
+  fi
+
+  return 0
+}
+
+# The directories whose debs the install of the ubuntu named plans, one per
+# line, in the order it lays them down: ubuntu_deb_dirs, with the siblings of
+# systemd straight after the directory they go to dpkg with
 ubuntu_planned_deb_dirs() {
+  local os_dir=$1
+
   local dir
-  for dir in "${UBUNTU_DEB_DIRS[@]}"; do
+  while read -r dir; do
     printf '%s\n' "$dir"
     if [[ $dir = "systemd" ]]; then
       printf '%s\n' "$UBUNTU_SYSTEMD_SIBLINGS_DIR"
     fi
-  done
+  done < <(ubuntu_deb_dirs "$os_dir")
 
   return 0
 }
@@ -112,6 +170,9 @@ venv_package_dirs() {
     ubuntu24.04)
       deb_is_installed python3.12-venv || printf '%s\n' python3.12 python3.12-venv
       ;;
+    ubuntu26.04)
+      deb_is_installed python3.14-venv || printf '%s\n' python3.14 python3.14-venv
+      ;;
   esac
 
   return 0
@@ -170,6 +231,14 @@ deb_held_version() {
 # leaves only the list itself to look at: were systemd-timesyncd ever put on
 # it, no node would hold one by the time the bundle is laid down
 ubuntu_systemd_is_principal() {
+  local os_dir=$1
+
+  # 26.04 keeps its time on chrony and holds no timesyncd for the systemd
+  # directory to carry: chrony pins nothing of systemd, so there the systemd
+  # directory is a dependency like any other, and a node that holds systemd
+  # newer keeps it
+  [[ $os_dir = "ubuntu26.04" ]] && return 1
+
   local removed
   for removed in "${UBUNTU_REMOVED_PACKAGES[@]}"; do
     [[ $removed = "systemd" || $removed = "systemd-timesyncd" ]] && return 0
@@ -181,6 +250,47 @@ ubuntu_systemd_is_principal() {
   timesyncd_version=$(deb_held_version systemd-timesyncd)
 
   [[ -n $timesyncd_version && $timesyncd_version = "$systemd_version" ]] && return 1
+
+  return 0
+}
+
+# The deb files given, one per line, in the order the install of the ubuntu
+# named lays them down, which is the order apt is asked of them in turn
+# (deb_test_in_turn). That is the order given, but for a 26.04 node holding a
+# time-daemon other than chrony: the install swaps those for the chrony of the
+# bundle in one transaction before any other directory goes in
+# (ubuntu2604_replace_time_daemons of install-packages.sh). Asked of the
+# removals without that chrony, apt keeps "chrony | time-daemon" of
+# ubuntu-minimal only by removing ubuntu-minimal, and the node would be refused
+# for what the install never does.
+#
+#   ubuntu_deb_install_order <os dir> <removed name>... -- <deb files>
+ubuntu_deb_install_order() {
+  local os_dir=$1
+  shift
+  local removed=()
+  while [[ $# -gt 0 && $1 != "--" ]]; do
+    removed+=("$1")
+    shift
+  done
+  shift
+
+  if [[ $os_dir != "ubuntu26.04" || ${#removed[@]} = 0 ]]; then
+    [[ $# -gt 0 ]] && printf '%s\n' "$@"
+    return 0
+  fi
+
+  local file
+  for file in "$@"; do
+    if [[ $(basename "$(dirname "$file")") = "chrony" ]]; then
+      echo "$file"
+    fi
+  done
+  for file in "$@"; do
+    if [[ $(basename "$(dirname "$file")") != "chrony" ]]; then
+      echo "$file"
+    fi
+  done
 
   return 0
 }

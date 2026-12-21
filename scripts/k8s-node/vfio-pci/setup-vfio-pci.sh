@@ -71,6 +71,7 @@ parse_params "$@"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -157,6 +158,12 @@ main() {
     exit 0
   fi
 
+  if [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    ubuntu2604_setup
+    report_state
+    exit 0
+  fi
+
   if [[ $os_distribution = "rhel" && $os_major_version = "8" && $os_minor_version -le "$RHEL8_SUPPORTED_MINOR_VERSION" ]]; then
     rhel_setup
     report_state
@@ -182,6 +189,25 @@ ubuntu_setup() {
   create_modules_load_file
   create_modprobe_file
   create_initramfs_modules_block
+  create_grub_drop_in_file
+
+  update-initramfs -u -k all
+  update-grub
+
+  return 0
+}
+
+# 26.04 makes its initramfs with dracut, and update-initramfs there is the
+# wrapper dracut ships, which reads nothing of /etc/initramfs-tools/modules: the
+# block of ubuntu_setup alone leaves the modules out and the device on the
+# driver of its vendor after the reboot. Both are written, since a node put
+# back on initramfs-tools reads only that block, and update-initramfs is
+# whichever of the two the node has
+ubuntu2604_setup() {
+  create_modules_load_file
+  create_modprobe_file
+  create_initramfs_modules_block
+  create_dracut_file
   create_grub_drop_in_file
 
   update-initramfs -u -k all
