@@ -1,0 +1,179 @@
+# Makes sure that the node remove-node.yml -e unjoined= was pointed at is not a
+# member of the cluster, before anything is done to it.
+#
+# What this is for is the node an add-node run left half built: it stopped after
+# the packages and before the join, and the next add-node refuses the node
+# because it already holds containerd, docker or kubelet. remove-node resets such
+# a node as well as it resets a member, and that is the danger, since it also
+# drains and deletes a member without asking: a name typed wrong, node1 for
+# node10, takes a working node out. unjoined is the run that can not do that,
+# and this is what makes it so. Every way a member can be told from a node that
+# never joined refuses the run, and so does not being able to ask:
+#
+#   - the node is a control plane node or a ki cp node. A join that stopped half
+#     way there leaves an etcd member, or ki cp services the other ki cp nodes
+#     already point at, and is not this playbook's to undo
+#   - the node is the control node, which is running this playbook
+#   - the node holds the release record, which only a build that went to the
+#     end leaves on it
+#   - the apiserver holds a node by its name, Ready or not
+#   - the apiserver holds a node at its address, which is what a member renamed
+#     since, or an inventory entry that names the wrong machine, looks like
+#   - the apiserver can not be asked, so that none of the above is known
+#
+# After check-node-state.yml, which is where remove-node first reads the node,
+# and before backup-etcd.yml, the first play that writes anywhere
+- hosts: all:!localhost:!broken_node
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    # The play below is the one that asks the cluster, and with no control plane
+    # node left to run on it would be skipped rather than fail, which would let
+    # the reset through unasked
+    - name: Validate that there is a control plane node to ask the cluster from
+      fail:
+        msg: >-
+          No control plane node of the cluster is left to ask whether it holds
+          node["{{ target_nodes | first }}"], and -e unjoined= resets a node only once the
+          cluster has said that it does not hold it
+      run_once: true
+      when:
+        - ki_unjoined | default(false) | bool
+        - ki_standing_k8s_cp_nodes | length == 0
+
+    - when:
+        - ki_unjoined | default(false) | bool
+        - inventory_hostname in target_nodes
+      block:
+        - name: Validate that the node is neither a control plane nor a ki cp node
+          fail:
+            msg: >-
+              Node["{{ inventory_hostname }}"] is a
+              {{ "control plane node" if k8s_cp | bool else "ki cp node" }}, and -e unjoined=
+              only resets a worker. A control plane node whose join stopped half way can
+              have left an etcd member behind, and a ki cp node is already named by the
+              services of the other ki cp nodes. Check the node and remove it with
+              remove-node.yml -e node={{ inventory_hostname }}, without -e unjoined=
+          when: k8s_cp | bool or inventory_hostname in groups['ki_cp_node']
+
+        - name: Validate that the node is not the control node
+          fail:
+            msg: >-
+              Node["{{ inventory_hostname }}"] is the control node, which is running this
+              playbook, and -e unjoined= does not reset it
+          when: inventory_hostname == ki_control_node_ih
+
+        - name: Execute hostname
+          shell: "sudo hostname"
+          register: hostname_result
+
+        - name: "Check for file[\"{{ ki_etc_applied_release_path }}\"]"
+          shell: "sudo test -f {{ ki_etc_applied_release_path }} && echo yes || echo no"
+          register: release_result
+
+        - name: Validate that the node does not hold the release record
+          fail:
+            msg: >-
+              Node["{{ inventory_hostname }}"] holds {{ ki_etc_applied_release_path }}, which
+              only a setup-cluster or an add-node that went to the end leaves on a node. It
+              was built, and -e unjoined= does not reset a node that was. Remove it with
+              remove-node.yml -e node={{ inventory_hostname }}, without -e unjoined=, if
+              taking it out of the cluster is what is wanted
+          when: release_result.stdout | trim == 'yes'
+
+        # What is on it, for the operator to see what is about to be taken off.
+        # Nothing on it is not refused: the reset finds nothing to do, and the
+        # add-node that follows would have taken the node as it is
+        - name: Find the services the installer installs
+          shell: |-
+            for unit in containerd docker kubelet; do
+              if [ -n "$(systemctl list-unit-files "$unit.service" --no-legend 2>/dev/null)" ]; then echo "$unit"; fi
+            done
+          register: installed_result
+          changed_when: false
+
+        - name: Set_fact variable[\"ki_unjoined_node\"]
+          set_fact:
+            ki_unjoined_node:
+              hostname: "{{ hostname_result.stdout | trim }}"
+              knn: "{{ hostname_result.stdout | trim | lower | replace('_', '-') }}"
+              address: "{{ ansible_host | default(inventory_hostname) }}"
+              installed: "{{ installed_result.stdout_lines }}"
+
+        - name: Remove temporary variables
+          set_fact:
+            hostname_result: null
+            release_result: null
+            installed_result: null
+
+    # From the control plane node remove-k8s-node.yml deletes nodes from, which
+    # is one that is staying. The name is matched the way delete-node.sh makes it
+    # from the hostname, and the address against every address a node reports,
+    # because a node that joined over another interface than ansible_host still
+    # carries ansible_host among them
+    - when:
+        - ki_unjoined | default(false) | bool
+        - inventory_hostname == ki_standing_k8s_cp_nodes | first
+      vars:
+        unjoined_node: "{{ hostvars[target_nodes | first].ki_unjoined_node }}"
+      block:
+        - name: Execute kubectl get nodes
+          shell: "sudo kubectl get nodes -o json"
+          register: kubectl_result
+          failed_when: false
+          changed_when: false
+
+        - name: Validate that the cluster could be asked
+          fail:
+            msg: |-
+              The cluster could not be asked whether it holds node["{{ target_nodes | first }}"]:
+
+              {{ kubectl_result.stderr | default("") | trim }}
+
+              -e unjoined= resets a node only once the cluster has said that it does not hold
+              it. Run this again once the apiserver answers
+          when: kubectl_result.rc != 0
+
+        - name: Set_fact variable[\"ki_cluster_nodes\"]
+          set_fact:
+            ki_cluster_nodes: >-
+              {{ (kubectl_result.stdout | from_json)['items']
+                 | map('community.general.json_query', '{name: metadata.name, addresses: status.addresses[].address}')
+                 | list }}
+
+        - name: Validate that the cluster does not hold the node by its name
+          fail:
+            msg: >-
+              The cluster holds node["{{ unjoined_node.knn }}"], which is the hostname of
+              node["{{ target_nodes | first }}"]. It joined, and -e unjoined= does not reset a
+              member. Remove it with remove-node.yml -e node={{ target_nodes | first }},
+              without -e unjoined=, if taking it out of the cluster is what is wanted
+          when: ki_cluster_nodes | selectattr('name', 'equalto', unjoined_node.knn) | list | length > 0
+
+        - name: Validate that the cluster does not hold a node at its address
+          fail:
+            msg: >-
+              The cluster holds node["{{ item.name }}"] at {{ unjoined_node.address }}, the address
+              of node["{{ target_nodes | first }}"] in the inventory. Either that node joined
+              under another hostname or the inventory names the wrong machine, and either way
+              -e unjoined= does not reset it
+          loop: "{{ ki_cluster_nodes }}"
+          loop_control:
+            label: "{{ item.name }}"
+          when: unjoined_node.address in (item.addresses | default([], true))
+
+        - name: Say what is about to be reset
+          debug:
+            msg: >-
+              The cluster does not hold node["{{ target_nodes | first }}"] ({{ unjoined_node.hostname }},
+              {{ unjoined_node.address }}), so it is reset.
+              {% if unjoined_node.installed | length > 0 %}It holds {{ unjoined_node.installed | join(', ') }},
+              which the reset takes off along with the images and containers they hold.
+              {% else %}It holds none of containerd, docker and kubelet, so the reset finds little
+              to do.{% endif %}
+              Add it back with add-node.yml -e node={{ target_nodes | first }} afterwards
+
+        - name: Remove temporary variables
+          set_fact:
+            kubectl_result: null
+            ki_cluster_nodes: null
