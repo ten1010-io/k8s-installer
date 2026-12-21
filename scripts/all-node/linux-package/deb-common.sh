@@ -600,9 +600,6 @@ deb_require_installable() {
 
   [[ $# -eq 0 ]] && return 0
 
-  local broken
-  broken=$(deb_report_broken) || die "[ERROR] $broken"
-
   local saved_absent=("${deb_assume_absent[@]}")
   deb_assume_absent=("${removed[@]}")
   local plan
@@ -611,6 +608,12 @@ deb_require_installable() {
 
   local to_install=()
   mapfile -t to_install < <(deb_plan_installs <<< "$plan")
+
+  # Nothing goes in, so there is nothing for apt to refuse, broken node or not
+  [[ ${#to_install[@]} -gt 0 ]] || return 0
+
+  local broken
+  broken=$(deb_report_broken) || die "[ERROR] $broken"
 
   local problems
   problems=$(deb_test_in_turn "${removed[@]}" -- "${to_install[@]}") ||
