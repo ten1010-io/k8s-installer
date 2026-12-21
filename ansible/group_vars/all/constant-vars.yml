@@ -621,6 +621,7 @@ ki_k8s_cp_components:
 # refused. The script takes what the node holds now for those and says so
 internal_network_extra_zone: null
 internal_network_extra_zone_a_records: null
+internal_network_extra_zone_mode: "zone"
 ki_cp_dns_dnssec_validation: true
 ki_cp_dns_server_upstream_servers:
   - "8.8.8.8"
@@ -681,6 +682,7 @@ ki_var_classes:
   service:
     - internal_network_extra_zone
     - internal_network_extra_zone_a_records
+    - internal_network_extra_zone_mode
     - ki_cp_dns_dnssec_validation
     - ki_cp_dns_server_upstream_servers
     - ki_cp_ntp_server_upstream_servers

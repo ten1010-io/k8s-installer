@@ -11,8 +11,20 @@ zone "{{ internal_network_zone }}" {
         file "/etc/bind/internal-network-zone-db";
 };
 {% if internal_network_extra_zone %}
+{%- if internal_network_extra_zone_mode | default('zone') == 'rpz' %}
+// The names of the extra zone the site listed, and no others: a response
+// policy zone, which named.conf.options names. A name of the zone that is not
+// listed here is asked of the upstream servers like any other name, where a
+// zone of type master would answer it as not existing
+zone "rpz.{{ internal_network_extra_zone }}" {
+        type master;
+        file "/etc/bind/internal-network-extra-zone-db";
+        allow-query { none; };
+};
+{%- else %}
 zone "{{ internal_network_extra_zone }}" {
         type master;
         file "/etc/bind/internal-network-extra-zone-db";
 };
+{%- endif %}
 {%- endif %}

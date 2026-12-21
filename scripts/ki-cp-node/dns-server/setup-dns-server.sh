@@ -89,6 +89,7 @@ ki_cp_ha_mode_vip=""
 target_nodes=""
 target_node_op=""
 internal_network_extra_zone=""
+internal_network_extra_zone_mode=""
 
 svc_root_path=""
 
@@ -106,6 +107,7 @@ main() {
   target_nodes=$($yq_cmd -o json '.target_nodes' < "$vars_path")
   target_node_op=$($yq_cmd .target_node_op < "$vars_path")
   internal_network_extra_zone=$($yq_cmd '.internal_network_extra_zone' < "$vars_path")
+  internal_network_extra_zone_mode=$($yq_cmd '.internal_network_extra_zone_mode // "zone"' < "$vars_path")
   ki_cp_dns_dnssec_validation=$($yq_cmd '.ki_cp_dns_dnssec_validation' < "$vars_path")
 
   svc_root_path="$ki_etc_services_path"/$SVC_NAME
@@ -179,6 +181,7 @@ create_named_conf_options_file() {
   $yq_cmd -o json -i ".upstream_servers = load(\"$vars_path\").ki_cp_dns_server_upstream_servers" "$tmp_file_path"
   $yq_cmd -o json -i ".recursion = \"$recursion\"" "$tmp_file_path"
   $yq_cmd -o json -i ".dnssec_validation = \"$dnssec_validation\"" "$tmp_file_path"
+  $yq_cmd -o json -i ".response_policy_zone = \"$(response_policy_zone)\"" "$tmp_file_path"
   $jinja2_cmd --strict --format yaml -o "$svc_root_path""/named.conf.options" "$SCRIPT_DIR_PATH"/templates/named.conf.options.j2 "$tmp_file_path"
   rm "$tmp_file_path"
 }
@@ -221,8 +224,19 @@ create_internal_network_extra_zone_db_file() {
   $yq_cmd -i ".internal_network_extra_zone = load(\"$vars_path\").internal_network_extra_zone" "$tmp_file_path"
   $yq_cmd -i ".ns1_a_record_ip = \"$ns1_a_record_ip\"" "$tmp_file_path"
   $yq_cmd -i ".a_records = load(\"$vars_path\").internal_network_extra_zone_a_records" "$tmp_file_path"
-  $jinja2_cmd --strict --format yaml -o "$svc_root_path""/internal-network-extra-zone-db" "$SCRIPT_DIR_PATH"/templates/internal-network-extra-zone-db.j2 "$tmp_file_path"
+  local template=internal-network-extra-zone-db.j2
+  [[ $internal_network_extra_zone_mode = "rpz" ]] && template=internal-network-extra-zone-rpz-db.j2
+  $jinja2_cmd --strict --format yaml -o "$svc_root_path""/internal-network-extra-zone-db" "$SCRIPT_DIR_PATH"/templates/$template "$tmp_file_path"
   rm "$tmp_file_path"
+}
+
+# The name of the response policy zone named.conf.options points at, or nothing
+# when the extra zone is served as a zone of its own or there is none
+response_policy_zone() {
+  [[ $internal_network_extra_zone != "null" && $internal_network_extra_zone_mode = "rpz" ]] &&
+    echo "rpz.$internal_network_extra_zone"
+
+  return 0
 }
 
 # The first ki cp node that is not broken: a node of the broken_node group is
