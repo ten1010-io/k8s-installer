@@ -81,6 +81,7 @@ source "$SCRIPT_DIR_PATH/package-sets.sh"
 
 UBUNTU2204_SUPPORTED_MINOR_VERSION=5
 UBUNTU2404_SUPPORTED_MINOR_VERSION=5
+UBUNTU2604_SUPPORTED_MINOR_VERSION=1
 RHEL8_SUPPORTED_MINOR_VERSION=10
 RHEL9_SUPPORTED_MINOR_VERSION=9
 RHEL10_SUPPORTED_MINOR_VERSION=3
@@ -147,6 +148,11 @@ main() {
 
   if [[ $os_distribution = "ubuntu" && $os_major_version = "24.04" && $os_minor_version -le "$UBUNTU2404_SUPPORTED_MINOR_VERSION" ]]; then
     ubuntu2404_install
+    exit 0
+  fi
+
+  if [[ $os_distribution = "ubuntu" && $os_major_version = "26.04" && $os_minor_version -le "$UBUNTU2604_SUPPORTED_MINOR_VERSION" ]]; then
+    ubuntu2604_install
     exit 0
   fi
 
@@ -228,6 +234,74 @@ ubuntu2404_install() {
 
   restore_storage_units
   settle_units
+
+  return 0
+}
+
+ubuntu2604_install() {
+  require_packages_installable
+  remember_storage_units
+  set_k8s_packages_path ubuntu26.04
+  require_declared_packages ubuntu26.04 deb
+  setup_deb_plan_args ubuntu26.04
+  ubuntu_require_installable ubuntu26.04
+
+  begin_apt
+
+  ubuntu2604_replace_time_daemons
+
+  ubuntu_install_debs ubuntu26.04
+
+  end_apt
+
+  "$ki_opt_scripts_path/systemctl.sh" reload
+
+  restore_storage_units
+  settle_units
+
+  return 0
+}
+
+# Swaps every other time-daemon of a 26.04 node for the chrony of the bundle, in
+# one apt transaction.
+#
+# Taken off on its own, the way 24.04 takes chrony off, any of them takes
+# ubuntu-minimal along: apt satisfies "chrony | time-daemon" by fetching a
+# chrony from its package lists, which an air gapped node fails at, and where
+# the node has no lists it removes ubuntu-minimal instead. dpkg can not do it
+# either: handed a chrony, it refuses the conflict on the virtual time-daemon
+# rather than taking the other one off. apt handed the chrony of the bundle and
+# the removals at once satisfies the dependency from the deb, and refuses the
+# whole transaction before changing anything when it can not.
+#
+# The chrony directory is planned on its own here, so that a dependency of it
+# the node holds newer is left alone, and ubuntu_install_debs plans every
+# directory again after this
+ubuntu2604_replace_time_daemons() {
+  local removed=()
+  mapfile -t removed < <(ubuntu2604_time_daemons_to_replace)
+  [[ ${#removed[@]} = 0 ]] && return 0
+
+  local files=()
+  mapfile -t files < <(deb_files_of "$ki_opt_bundle_path/linux-packages/ubuntu26.04/$arch/chrony")
+  deb_plan_install "${files[@]}"
+
+  local to_install=()
+  local path
+  for path in "${files[@]}"; do
+    [[ ${deb_plan_action["$(deb_plan_key "$path")"]-} = "install" ]] && to_install+=("$(realpath "$path")")
+  done
+
+  # Taking them off with nothing put in their place would take ubuntu-minimal
+  # with them, and the node would end the install with no time daemon
+  [[ ${#to_install[@]} = 0 ]] &&
+    die "[ERROR] The bundle has no chrony to put in place of time-daemon[\"${removed[*]}\"]. Check linux-packages/ubuntu26.04/$arch/chrony of the bundle"
+
+  # No recommends, as the bundle was resolved without them: chrony recommends
+  # networkd-dispatcher, which apt would otherwise try to fetch from a package
+  # list left on the node and fail on offline
+  msg "[INFO] Replacing time-daemon[\"${removed[*]}\"] with the chrony of the bundle"
+  apt-get install -y --no-install-recommends --purge --allow-change-held-packages "${to_install[@]}" "${removed[@]/%/-}"
 
   return 0
 }
@@ -469,8 +543,10 @@ ubuntu_install_debs() {
   mapfile -t files < <(ubuntu_deb_files "$os_dir")
   deb_plan_install "${files[@]}"
 
+  local dirs=()
+  mapfile -t dirs < <(ubuntu_deb_dirs "$os_dir")
   local dir
-  for dir in "${UBUNTU_DEB_DIRS[@]}"; do
+  for dir in "${dirs[@]}"; do
     if [[ $dir = "systemd" ]]; then
       ubuntu_install_systemd_dirs "$base"
     else
@@ -530,7 +606,7 @@ ubuntu_deb_files() {
   local dir
   while read -r dir; do
     deb_files_of "$base/$dir"
-  done < <(ubuntu_planned_deb_dirs)
+  done < <(ubuntu_planned_deb_dirs "$os_dir")
   deb_files_of "$k8s_packages_path"
 
   return 0
@@ -566,14 +642,19 @@ ubuntu_deb_files() {
 # holds it and the systemd directory goes in, in the same dpkg call
 # (ubuntu_install_systemd_dirs), so a node pinned by one of them is moved
 # whole instead of kept or refused. A bundle made before that has no such
-# directory, and is planned exactly as it was
+# directory, and is planned exactly as it was.
+#
+# Never on 26.04, which keeps its time on chrony and holds no timesyncd for the
+# systemd directory to carry (ubuntu_systemd_is_principal)
 setup_deb_plan_args() {
   local os_dir=$1
 
   deb_sibling_dirs=("$ki_opt_bundle_path/linux-packages/$os_dir/$arch/$UBUNTU_SYSTEMD_SIBLINGS_DIR")
   deb_principal_dirs=("$k8s_packages_path")
-  if ubuntu_systemd_is_principal; then
+  if ubuntu_systemd_is_principal "$os_dir"; then
     deb_principal_dirs+=("$ki_opt_bundle_path/linux-packages/$os_dir/$arch/systemd")
+  elif [[ $os_dir = "ubuntu26.04" ]]; then
+    msg "[INFO] 26.04 keeps its time on chrony, so the systemd of the bundle is not forced onto it"
   else
     msg "[INFO] This node holds systemd-timesyncd at the version of its systemd, so the systemd of the bundle is not forced onto it"
   fi
@@ -592,10 +673,15 @@ setup_deb_plan_args() {
 ubuntu_require_installable() {
   local os_dir=$1
 
-  local files=()
-  mapfile -t files < <(ubuntu_deb_files "$os_dir")
+  local removed=()
+  mapfile -t removed < <(ubuntu_removed_packages "$os_dir")
 
-  deb_require_installable "${UBUNTU_REMOVED_PACKAGES[@]}" -- "${files[@]}"
+  local all=()
+  mapfile -t all < <(ubuntu_deb_files "$os_dir")
+  local files=()
+  mapfile -t files < <(ubuntu_deb_install_order "$os_dir" "${removed[@]}" -- "${all[@]}")
+
+  deb_require_installable "${removed[@]}" -- "${files[@]}"
 
   return 0
 }
