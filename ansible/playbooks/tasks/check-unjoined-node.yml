@@ -115,7 +115,7 @@
         - ki_unjoined | default(false) | bool
         - inventory_hostname == ki_standing_k8s_cp_nodes | first
       vars:
-        unjoined: "{{ hostvars[target_nodes | first].ki_unjoined_node }}"
+        unjoined_node: "{{ hostvars[target_nodes | first].ki_unjoined_node }}"
       block:
         - name: Execute kubectl get nodes
           shell: "sudo kubectl get nodes -o json"
@@ -144,30 +144,30 @@
         - name: Validate that the cluster does not hold the node by its name
           fail:
             msg: >-
-              The cluster holds node["{{ unjoined.knn }}"], which is the hostname of
+              The cluster holds node["{{ unjoined_node.knn }}"], which is the hostname of
               node["{{ target_nodes | first }}"]. It joined, and -e unjoined= does not reset a
               member. Remove it with remove-node.yml -e node={{ target_nodes | first }},
               without -e unjoined=, if taking it out of the cluster is what is wanted
-          when: ki_cluster_nodes | selectattr('name', 'equalto', unjoined.knn) | list | length > 0
+          when: ki_cluster_nodes | selectattr('name', 'equalto', unjoined_node.knn) | list | length > 0
 
         - name: Validate that the cluster does not hold a node at its address
           fail:
             msg: >-
-              The cluster holds node["{{ item.name }}"] at {{ unjoined.address }}, the address
+              The cluster holds node["{{ item.name }}"] at {{ unjoined_node.address }}, the address
               of node["{{ target_nodes | first }}"] in the inventory. Either that node joined
               under another hostname or the inventory names the wrong machine, and either way
               -e unjoined= does not reset it
           loop: "{{ ki_cluster_nodes }}"
           loop_control:
             label: "{{ item.name }}"
-          when: unjoined.address in (item.addresses | default([], true))
+          when: unjoined_node.address in (item.addresses | default([], true))
 
         - name: Say what is about to be reset
           debug:
             msg: >-
-              The cluster does not hold node["{{ target_nodes | first }}"] ({{ unjoined.hostname }},
-              {{ unjoined.address }}), so it is reset.
-              {% if unjoined.installed | length > 0 %}It holds {{ unjoined.installed | join(', ') }},
+              The cluster does not hold node["{{ target_nodes | first }}"] ({{ unjoined_node.hostname }},
+              {{ unjoined_node.address }}), so it is reset.
+              {% if unjoined_node.installed | length > 0 %}It holds {{ unjoined_node.installed | join(', ') }},
               which the reset takes off along with the images and containers they hold.
               {% else %}It holds none of containerd, docker and kubelet, so the reset finds little
               to do.{% endif %}
