@@ -1209,6 +1209,25 @@ ansible-playbook -i inventory.yml playbooks/remove-node.yml -e node=node4 -e for
   거부합니다. `remove-node` 밖의 플레이북에 주어도 거부합니다 — 다른 플레이북이 drain 한 노드는
   돌아오는 노드라서, 거기서 PodDisruptionBudget 을 깨는 것은 얻는 것 없는 장애입니다
 
+[NOTE]
+====
+*손으로 붙인 라벨은 뺐다 다시 넣으면 사라집니다.* `remove-node` 는 노드 오브젝트를 지우고,
+`add-node` 는 새 노드 오브젝트를 만듭니다. 다시 붙는 것은 kubelet 이 붙이는 라벨과
+`k8s_node_labels`·`k8s_node_taints` 에 적은 것뿐입니다(<<노드 라벨과 테인트>>). 사람이나 다른
+도구가 `kubectl label`·`kubectl taint`·`kubectl annotate` 로 붙인 것은 돌아오지 않습니다 — 예를 들어
+AIPub 이 프로젝트 노드로 쓰는 라벨처럼 이 노드를 누가 쓸지 정하는 라벨이 빠지면, 노드는 Ready 여도
+그 워크로드를 받지 않습니다.
+
+같은 노드를 다시 넣을 생각이면 빼기 전에 노드 오브젝트를 남겨 두고, 다시 넣은 뒤 그 라벨·테인트를
+다시 붙입니다. 계속 둘 라벨이면 `k8s_node_labels` 에 옮겨 적는 편이 낫습니다 — 그러면 다시 넣을
+때 설치본이 붙입니다.
+
+[source,shell]
+----
+kubectl get node node4 -o yaml > node4-before-remove.yaml
+----
+====
+
 === 설정 변경 적용
 
 `vars.yml` 이나 `inventory.yml` 을 고친 뒤 이미 서 있는 클러스터에 반영합니다.
