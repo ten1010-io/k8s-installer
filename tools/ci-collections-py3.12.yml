@@ -9,5 +9,8 @@
 # the ansible of release.yml moves
 collections:
   # ansible.posix.synchronize, in push-user-registry-artifacts.yml
-  - name: ansible.posix
+  # The tag of its repository rather than galaxy.ansible.com, so that the checks
+  # need no server besides the one they already run from
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
     version: "2.1.0"
