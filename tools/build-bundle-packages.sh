@@ -15,7 +15,8 @@ Available options:
                 architecture it runs on, and the roots have to be of it too
 --root          Resolve against the package database under this directory instead of this
                 machine's. Given more than once, every root is resolved and the directories hold
-                the union, which is how a closure covers both the oldest image and a minimal install
+                the union, which is how a closure covers both the oldest image and a minimal install.
+                For ubuntu the minimal install is added by itself, off the minimal cloud image
 EOF
   exit
 }
@@ -61,6 +62,8 @@ parse_params() {
 
   [[ -z "${os-}" ]] && die "[ERROR] Missing required option: --os"
   [[ -z "${out_path-}" ]] && die "[ERROR] Missing required option: --out-path"
+  # What is put beside it is named after it, and would land inside it otherwise
+  out_path=${out_path%/}
   case $os in
   ubuntu22.04 | ubuntu24.04 | rhel8 | rhel9 | rhel10) ;;
   *) die "[ERROR] Option --os takes ubuntu22.04, ubuntu24.04, rhel8, rhel9 or rhel10" ;;
@@ -170,6 +173,15 @@ parse_params "$@"
 # root was tried twice and each time a fresh image of another kind refused the
 # bundle at the first playbook, which is what the fresh image is for.
 #
+# An ubuntu needs the same, and there the minimal baseline is fetched here rather
+# than made by whoever runs this (setup_minimal_root), and resolved after every
+# root given. The server image alone was the baseline before, and it holds
+# iptables, so the iptables directory came out without the
+# libnetfilter-conntrack3, libnfnetlink0 and libnftnl11 iptables wants, and
+# nftables without its libjansson4. A 22.04 vm that had none of them stopped half
+# way through setup-cluster.yml, with containerd laid down and iptables not
+# configured, and no repository to take them from.
+#
 # The docker repository is added for containerd.io and docker, at the versions
 # release.yml declares. The python packages are one set for every os of a
 # python and are not taken here.
@@ -192,6 +204,7 @@ parse_params "$@"
 # they are fetched (fetch_systemd_siblings)
 DOCKER_RPM_REPO_URL="https://download.docker.com/linux/rhel/docker-ce.repo"
 DOCKER_DEB_REPO_URL="https://download.docker.com/linux/ubuntu"
+UBUNTU_MINIMAL_IMAGE_URL="https://cloud-images.ubuntu.com/minimal/releases"
 K8S_REPO_URL="https://pkgs.k8s.io/core:/stable:"
 NVIDIA_REPO_URL="https://nvidia.github.io/libnvidia-container"
 K8S_PACKAGE_NAMES=(kubeadm kubelet kubectl cri-tools kubernetes-cni)
@@ -263,13 +276,17 @@ main() {
   [[ -f $release_meta_path ]] || die "[ERROR] No such file or directory of which path is \"$release_meta_path\""
   require_this_arch
 
-  rm -rf "$out_path" "$out_path.baselines"
+  rm -rf "$out_path" "$out_path.baselines" "$out_path.minimal"
   mkdir -p "$out_path"
 
   add_docker_repo
 
   # "" is this machine, and so is /
   [[ ${#roots[@]} = 0 ]] && roots=("")
+  if [[ $family = "deb" ]]; then
+    setup_minimal_root
+    roots+=("$out_path.minimal")
+  fi
   local i=0
   for root in "${roots[@]}"; do
     [[ $root = "/" ]] && root=""
@@ -287,7 +304,10 @@ main() {
 
   union_baselines
   [[ $family = "rpm" ]] && verify_union_rpm
-  [[ $family = "deb" ]] && fetch_systemd_siblings
+  if [[ $family = "deb" ]]; then
+    verify_union_deb
+    fetch_systemd_siblings
+  fi
 
   fetch_k8s_packages
   fetch_nvidia_packages
@@ -545,6 +565,46 @@ setup_pm_opts() {
     pm_opts=(-o "Dir::State::status=$root/var/lib/dpkg/status")
     ;;
   esac
+
+  return 0
+}
+
+# Makes the root of a minimal install: the os-release and the package database of
+# the minimal cloud image of the os, taken out of the root tarball Canonical
+# publishes of it.
+#
+# The database as it is, rather than the one of the server image stripped down.
+# Two ways of stripping were tried and each left a hole. By priority, nftables
+# stayed, which the images record as important, and with it the libnftnl11 and
+# libjansson4 a minimal node does not have. By the names of the minimal image,
+# the libtirpc3t64 of 24.04 stayed, since the iproute2 of the GA image depends on
+# it and the one of the minimal image no longer does.
+#
+# 22.04 has no minimal image for arm64. The amd64 one stands in for it with its
+# architecture rewritten: what the closure is read off is the names and the
+# versions, and those are the same
+setup_minimal_root() {
+  local codename
+  codename=$(grep -oP '^VERSION_CODENAME=\K\w+' /etc/os-release)
+
+  local image_arch=$deb_arch
+  [[ $os = "ubuntu22.04" ]] && image_arch=amd64
+
+  local url="$UBUNTU_MINIMAL_IMAGE_URL/$codename/release/ubuntu-${os#ubuntu}-minimal-cloudimg-$image_arch-root.tar.xz"
+  local dir="$out_path.minimal"
+  mkdir -p "$dir/etc" "$dir/image"
+  curl -fsSL "$url" -o "$dir/image.tar.xz" || die "[ERROR] Fail to download the minimal image \"$url\""
+  # etc/os-release of the image is a link to the one under usr/lib
+  tar -xJf "$dir/image.tar.xz" -C "$dir/image" --wildcards '*var/lib/dpkg/status' '*usr/lib/os-release' ||
+    die "[ERROR] Fail to take var/lib/dpkg/status and usr/lib/os-release out of the minimal image \"$url\". tar needs xz for it"
+  mv "$dir/image/var" "$dir/var"
+  mv "$dir/image/usr/lib/os-release" "$dir/etc/os-release"
+  rm -rf "$dir/image" "$dir/image.tar.xz"
+
+  [[ $image_arch = "$deb_arch" ]] ||
+    sed -i -e "s/^Architecture: $image_arch\$/Architecture: $deb_arch/" "$dir/var/lib/dpkg/status"
+
+  msg "[INFO] A minimal install is resolved for as well: the $(grep -c '^Status: .* installed$' "$dir/var/lib/dpkg/status") packages of \"$url\""
 
   return 0
 }
@@ -1120,6 +1180,104 @@ package_name_of() {
   esac
 }
 
+# Has apt lay the joined directories onto every baseline, in the order a node
+# installs them, and carries what it still asks for. What verify_union_rpm is to
+# the rpms: a package one baseline asked for can have a partner on another that
+# has to move with it and that nothing there asked for. The minimal 22.04 image
+# holds initramfs-tools-bin at its newest and no initramfs-tools-core, so its
+# closure carries the second alone, and the GA image, which holds both at an
+# older build, refuses the one without the other.
+#
+# Every directory is tried with those before it. What the plan installs that no
+# directory so far holds goes into the directory whose turn it is: moved there
+# when a later one carries it, and downloaded otherwise. That can only add to
+# what a later baseline is handed, so the baselines are gone through again until
+# none asks for anything
+verify_union_deb() {
+  local changed="true"
+  while [[ $changed = "true" ]]; do
+    changed="false"
+    for root in "${roots[@]}"; do
+      [[ $root = "/" ]] && root=""
+      pm_opts=()
+      setup_pm_opts
+      verify_union_deb_on
+    done
+  done
+
+  return 0
+}
+
+# One baseline of the above. Sets changed of verify_union_deb when it carried
+# something
+verify_union_deb_on() {
+  local out
+  out=$(realpath "$out_path")
+
+  # In the order they were harvested, which keeps the directories of a group
+  # together
+  local dirs=()
+  mapfile -t dirs < <(for dir in "${!dir_pos[@]}"; do printf '%s %s\n' "${dir_pos[$dir]}" "$dir"; done | sort -n | cut -d' ' -f2)
+
+  local dir group="" plan name version file
+  local files=()
+  local -A held=()
+  for dir in "${dirs[@]}"; do
+    if [[ ${dir_group[$dir]} != "$group" ]]; then
+      group=${dir_group[$dir]}
+      files=()
+      held=()
+    fi
+    for file in "$out/$dir"/*.deb; do
+      [[ -e $file ]] || continue
+      files+=("$file")
+      held[$(package_name_of "$file")]=1
+    done
+    [[ ${#files[@]} = 0 ]] && continue
+
+    plan=$(apt-get -s install --no-install-recommends "${pm_opts[@]}" "${files[@]}" 2>&1) ||
+      die "[ERROR] apt refuses directory[\"$dir\"] on root[\"${root:-/}\"]:\n$plan"
+    grep -q '^Remv ' <<< "$plan" &&
+      die "[ERROR] Directory[\"$dir\"] would remove packages of root[\"${root:-/}\"]:\n$(grep '^Remv ' <<< "$plan")"
+
+    while read -r name version; do
+      [[ -z $name || -n ${held[$name]-} ]] && continue
+      file=$(deb_of_group "$name" "$group")
+      if [[ -n $file ]]; then
+        mv "$file" "$out/$dir/"
+        file="$out/$dir/$(basename "$file")"
+      else
+        mkdir -p "$out/$dir"
+        (cd "$out/$dir" && apt-get -q download -o APT::Sandbox::User=root "$name=$version" >/dev/null) ||
+          die "[ERROR] Fail to download package[\"$name=$version\"]"
+        file=$(compgen -G "$out/$dir/${name}_*.deb")
+      fi
+      msg "[INFO] $dir: $name $version, which root[\"${root:-/}\"] asks for beside what the directories hold"
+      files+=("$file")
+      held[$name]=1
+      changed="true"
+    done < <(sed -nE 's/^Inst ([^ :]+)[^ ]* (\[[^]]*\] )?\(([^ ]+) .*/\1 \3/p' <<< "$plan")
+  done
+
+  return 0
+}
+
+# The deb of a package in the directories of a group, or nothing
+deb_of_group() {
+  local name=$1
+  local group=$2
+
+  local dir file
+  for dir in "${!dir_group[@]}"; do
+    [[ ${dir_group[$dir]} = "$group" ]] || continue
+    for file in "$(realpath "$out_path")/$dir/${name}"_*.deb; do
+      [[ -e $file ]] && echo "$file" && return 0
+    done
+  done
+
+  return 0
+}
+
 # The siblings of the systemd directory: every deb the repository builds from
 # the source of systemd that no directory carries, at the version the systemd
 # directory came out at, in a directory of their own beside it.
@@ -1432,7 +1590,7 @@ report() {
 
   # What each baseline produced is kept until here, so that a refusal above
   # can be read back to the baseline that caused it
-  rm -rf "$out_path.baselines"
+  rm -rf "$out_path.baselines" "$out_path.minimal"
 
   return 0
 }
