@@ -29,15 +29,85 @@
   vars:
     vars_path_arg: "--vars-path {{ ki_tmp_vars_path }}"
     node_archive_path: "{{ ki_tmp_root_path }}/ki-cp-user-registry-artifacts.tgz"
+    rsync_ssh_cmd: >-
+      ssh -S none -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -p {{ ansible_port }}
+      {{ ('-i ' ~ (ansible_ssh_private_key_file | expanduser | quote)) if ansible_ssh_private_key_file | default('') else '' }}
   tasks:
     - name: "Create directory[\"{{ ki_tmp_root_path }}\"]"
       shell: "{{ ki_create_tmp_root_cmd }}"
+
+    # synchronize runs rsync on this machine and on the node, and no package of
+    # the bundle installs it: whether a site has it is up to the image its
+    # machines were installed from. So both ends are asked first, this machine
+    # once for every node. Asked to run rather than only to be found, so that a
+    # binary that is there but can not start counts as none
+    - name: Check for rsync on the control node
+      shell: rsync --version > /dev/null
+      delegate_to: localhost
+      run_once: true
+      register: control_node_rsync
+      changed_when: false
+      failed_when: false
+
+    - name: Check for rsync on the node
+      shell: rsync --version > /dev/null
+      register: node_rsync
+      changed_when: false
+      failed_when: false
+
+    # rsync rather than copy where both ends have it: copy moves a large archive
+    # at about 24MB/s, rsync at the speed of ssh (about 260MB/s). A failure of it
+    # does not end the play: the copy below takes over, as it does for a node
+    # without rsync, and fails the play only if it fails too. The time of the
+    # file goes with it, which is what rsync skips an archive by that a run that
+    # failed to push left on the node. Not compressed: it is a gzip already.
+    #
+    # copy_links, since rsync skips an archive that is a symlink and calls that a
+    # success. No delay_updates, which would leave what came of an interrupted
+    # transfer on the node beside what copy brings after it. The ssh is spelled
+    # out because the one the module builds takes any host key and may stop to
+    # ask for a password: this one asks nothing, and what it can not do, on a
+    # site that logs in with a password or through a jump host, is left to copy
+    - name: Copy the archive to the node with rsync
+      ansible.posix.synchronize:
+        src: "{{ archive | ansible.builtin.expanduser }}"
+        dest: "{{ node_archive_path }}"
+        archive: false
+        times: true
+        compress: false
+        copy_links: true
+        delay_updates: false
+        # Quoted as one word: the module joins its options into a line and splits it again
+        rsync_opts:
+          - "--rsh={{ rsync_ssh_cmd | trim | quote }}"
+      register: rsync_copy
+      failed_when: false
+      when:
+        - (control_node_rsync.rc | default(1)) == 0
+        - (node_rsync.rc | default(1)) == 0
+
+    # Everywhere rsync did not copy the archive, it is copied the way it was
+    # before rsync: slower, and needing nothing a node may not have
+    - name: Report that the archive is copied without rsync
+      debug:
+        msg: >-
+          {% if (control_node_rsync.rc | default(1)) != 0 and (node_rsync.rc | default(1)) != 0 -%}
+          rsync is not on the control node and node["{{ inventory_hostname }}"]
+          {%- elif (control_node_rsync.rc | default(1)) != 0 -%}
+          rsync is not on the control node
+          {%- elif (node_rsync.rc | default(1)) != 0 -%}
+          rsync is not on node["{{ inventory_hostname }}"]
+          {%- else -%}
+          rsync failed to copy it to node["{{ inventory_hostname }}"]: {{ rsync_copy.msg | default('no message') | trim }}
+          {%- endif %}, so the archive is copied with copy, which is slower for an archive of this size
+      when: (rsync_copy.rc | default(1)) != 0
 
     - name: Copy the archive to the node
       copy:
         src: "{{ archive | ansible.builtin.expanduser }}"
         dest: "{{ node_archive_path }}"
       become: yes
+      when: (rsync_copy.rc | default(1)) != 0
 
     - name: Execute push-user-registry-artifacts.sh
       shell: >-

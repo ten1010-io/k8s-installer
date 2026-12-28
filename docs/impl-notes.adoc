@@ -4225,7 +4225,8 @@ apt 라서 rhel 쪽 함정 넷 중 둘만 남습니다. **버전**은 `apt-cache
 디렉토리는 `setup-venv.sh` 가 까는 순서대로 (22.04: `python3.10`, `python3`,
 `python3-distutils`, `python3.10-venv`; 24.04: `python3.12`, `python3.12-venv`) 본 그룹과 따로,
 제 그룹으로 풉니다. 손으로 채우던 시절의 `libltdl7` (docker 29 는 더 이상 안
-원함), `rsync` (아무도 안 씀), 22.04 `systemd` 안의 `libudev-dev` 는 사라졌습니다. 24.04 의
+원함), `rsync` (아무도 안 씀 — 지금은 `push-user-registry-artifacts.yml` 이 제어 노드와 노드에 있으면
+쓰고, 없으면 `copy` 로 보냅니다), 22.04 `systemd` 안의 `libudev-dev` 는 사라졌습니다. 24.04 의
 `systemd-dev` 는 apt 가 systemd 를 올리며 같이 올리는 것이라 남습니다.
 
 검수는 2026-10-06 에 저장소가 닫힌 박스(보안그룹 egress 를 VPC 로 제한)로 포인트 릴리스
