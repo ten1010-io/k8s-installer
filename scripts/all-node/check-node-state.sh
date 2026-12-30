@@ -155,6 +155,7 @@ main() {
   # whose clock is wrong fails whatever it was asked to do, at a place that does
   # not name either of them
   check_disk_space "$(get_node_check_severity)"
+  diagnose_ntp_upstream
   check_clock "$(get_node_check_severity)"
   check_time_source "$(get_node_check_severity)"
   check_kernel_modules "$(get_node_check_severity)"
@@ -496,6 +497,30 @@ get_os_distribution() {
 
 get_os_major_version() {
   grep -oP '^VERSION_ID="?\K[0-9]+' /etc/os-release
+
+  return 0
+}
+
+# A ki cp node follows the upstream ntp servers of the site itself, so it is where
+# they are asked. A server that is not synchronised answers and is ignored by
+# every time daemon, and all check_clock below can then say is that this node is
+# not synchronised. Said before it, so that the cause is above the refusal, and
+# never more than a warning: whether this node is refused is check_clock's to say
+diagnose_ntp_upstream() {
+  # The site that switches the clock check off is not asked about its servers
+  [[ $ki_preflight_clock_offset_max_seconds =~ ^[0-9]+$ ]] || return 0
+
+  local is_ki_cp
+  is_ki_cp=$($yq_cmd '.group_names | contains(["ki_cp_node"])' < "$vars_path")
+  [[ $is_ki_cp = "true" ]] || return 0
+
+  local servers=()
+  mapfile -t servers < <($yq_cmd '.ki_cp_ntp_server_upstream_servers[]' < "$vars_path")
+  [[ ${#servers[@]} -gt 0 ]] || return 0
+
+  local output
+  output=$("$ki_opt_venv_path"/bin/python3 "$ki_opt_scripts_path"/preflight/check-ntp-upstream.py "${servers[@]}" 2>&1) || true
+  [[ -z $output ]] || msg "[WARN] $output"
 
   return 0
 }
