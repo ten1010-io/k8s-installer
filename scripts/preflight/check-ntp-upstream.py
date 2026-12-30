@@ -73,6 +73,8 @@ def judge(reply):
         code = reply[12:16].rstrip(b"\x00").decode("ascii", "replace")
         if code == "RATE":
             return None
+        if code in ("DENY", "RSTR"):
+            return "it refuses to serve this node (stratum 0 [{}])".format(code)
         said = "stratum 0" + (" [{}]".format(code) if code.isalpha() else "")
     elif stratum >= 16 or leap == UNSYNCHRONIZED_LEAP:
         said = "stratum {}, leap indicator {}".format(stratum, leap)
@@ -91,7 +93,7 @@ def report(servers, faults):
         head = "None of ki_cp_ntp_server_upstream_servers can give this node the time:"
         tail = (
             "Have whoever runs the server synchronise it to a source of its own, "
-            "open udp 123 to it, or name another server"
+            "let this node ask it over udp 123, or name another server"
         )
     else:
         head = "Some of ki_cp_ntp_server_upstream_servers can not give this node the time:"

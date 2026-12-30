@@ -75,6 +75,15 @@ def test_a_server_that_is_not_synchronised_itself_is_named(reply, said):
     assert out.startswith("None of ki_cp_ntp_server_upstream_servers")
 
 
+@pytest.mark.parametrize("code", ["DENY", "RSTR"])
+def test_a_server_that_refuses_this_node_is_not_called_unsynchronised(code):
+    with server(packet(stratum=0, refid=code.encode())) as port:
+        out = run(port, "127.0.0.1")
+
+    assert "it refuses to serve this node (stratum 0 [{}])".format(code) in out
+    assert "is not synchronised itself" not in out
+
+
 @pytest.mark.parametrize("reply, said", [
     (None, "no answer on udp"),
     (b"hello", "is not an ntp server"),

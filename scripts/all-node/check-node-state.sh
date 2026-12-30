@@ -553,7 +553,7 @@ check_clock() {
     # as right as this node keeps it, and the conditions below are what make
     # that the fault of the site's upstream rather than of this node
     if [[ $(ki_cp_node_is_the_clock_of_the_cluster) = "true" ]]; then
-      msg "[WARN] The clock of this node is not synchronised: none of the upstream ntp servers it follows is answering. The ntp server this node runs is handing out this node's clock in the meantime, so the cluster is running on the clock of this node, and the certificates issued now are dated by it. The time daemon of this node is running and goes back to the upstream as soon as one answers; what to look at is why none does"
+      msg "[WARN] The clock of this node is not synchronised: none of the upstream ntp servers it follows is giving it the time. The ntp server this node runs is handing out this node's clock in the meantime, so the cluster is running on the clock of this node, and the certificates issued now are dated by it. The time daemon of this node is running and goes back to the upstream as soon as one does; what to look at is why none does"
       return 0
     fi
 
