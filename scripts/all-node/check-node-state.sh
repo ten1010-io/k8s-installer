@@ -155,6 +155,7 @@ main() {
   # whose clock is wrong fails whatever it was asked to do, at a place that does
   # not name either of them
   check_disk_space "$(get_node_check_severity)"
+  diagnose_ntp_upstream
   check_clock "$(get_node_check_severity)"
   check_time_source "$(get_node_check_severity)"
   check_kernel_modules "$(get_node_check_severity)"
@@ -500,6 +501,30 @@ get_os_major_version() {
   return 0
 }
 
+# A ki cp node follows the upstream ntp servers of the site itself, so it is where
+# they are asked. A server that is not synchronised answers and is ignored by
+# every time daemon, and all check_clock below can then say is that this node is
+# not synchronised. Said before it, so that the cause is above the refusal, and
+# never more than a warning: whether this node is refused is check_clock's to say
+diagnose_ntp_upstream() {
+  # The site that switches the clock check off is not asked about its servers
+  [[ $ki_preflight_clock_offset_max_seconds =~ ^[0-9]+$ ]] || return 0
+
+  local is_ki_cp
+  is_ki_cp=$($yq_cmd '.group_names | contains(["ki_cp_node"])' < "$vars_path")
+  [[ $is_ki_cp = "true" ]] || return 0
+
+  local servers=()
+  mapfile -t servers < <($yq_cmd '.ki_cp_ntp_server_upstream_servers[]' < "$vars_path")
+  [[ ${#servers[@]} -gt 0 ]] || return 0
+
+  local output
+  output=$("$ki_opt_venv_path"/bin/python3 "$ki_opt_scripts_path"/preflight/check-ntp-upstream.py "${servers[@]}" 2>&1) || true
+  [[ -z $output ]] || msg "[WARN] $output"
+
+  return 0
+}
+
 # Both of the time daemons this installer knows how to set up leave their verdict
 # in the same place: timedatectl reads the flag the kernel carries, which is set
 # by whichever of them is disciplining the clock. The offset is the part they
@@ -528,7 +553,7 @@ check_clock() {
     # as right as this node keeps it, and the conditions below are what make
     # that the fault of the site's upstream rather than of this node
     if [[ $(ki_cp_node_is_the_clock_of_the_cluster) = "true" ]]; then
-      msg "[WARN] The clock of this node is not synchronised: none of the upstream ntp servers it follows is answering. The ntp server this node runs is handing out this node's clock in the meantime, so the cluster is running on the clock of this node, and the certificates issued now are dated by it. The time daemon of this node is running and goes back to the upstream as soon as one answers; what to look at is why none does"
+      msg "[WARN] The clock of this node is not synchronised: none of the upstream ntp servers it follows is giving it the time. The ntp server this node runs is handing out this node's clock in the meantime, so the cluster is running on the clock of this node, and the certificates issued now are dated by it. The time daemon of this node is running and goes back to the upstream as soon as one does; what to look at is why none does"
       return 0
     fi
 
