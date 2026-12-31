@@ -4234,12 +4234,22 @@ apt 라서 rhel 쪽 함정 넷 중 둘만 남습니다. **버전**은 `apt-cache
 GA 버전으로 들고 있는 서버 이미지가 그 번들을 거부했습니다.
 
 합집합이라 있던 이름은 그대로이고 없던 이름만 늘어납니다. 늘어난 것을 더 낮은 버전으로 들고 있는 노드는 다른
-의존성과 똑같이 번들의 버전으로 올라갑니다. `initramfs-tools`(`sg3-utils-udev` 가 원함)와 24.04 의 `perl`(`ebtables`
-가 원함)이 그렇습니다.
+의존성과 똑같이 번들의 버전으로 올라갑니다. 22.04 의 GA 서버에서는 `initramfs-tools`·`initramfs-tools-core`·
+`initramfs-tools-bin`·`busybox-initramfs`·`cpio`·`sg3-utils-udev`·`libevent-core-2.1-7` 이고, 24.04 에서는
+`perl`(`ebtables` 가 원함)도 그렇습니다. `initramfs-tools` 가 올라가면 그 패키지의 트리거가 initrd 를 다시 만듭니다.
+2026-12-31 에 이 패키지들을 GA 버전으로 되돌린 22.04.5 서버 VM 이 새 initrd 로 부팅하는 것까지 봤습니다.
 
-남은 한계가 하나 있습니다. 노드가 번들보다 새 `perl-base` 를 들고 `perl` 은 없으면 `deb_plan` 이 perl 소스를 통째로
-노드 것으로 두어 `perl` 을 건너뛰고, 사전 검사가 `ebtables` 의 의존성으로 그 노드를 거부합니다. 바뀌는 것은 없이
-멈추고, 전에도 거부되던 노드입니다.
+남은 한계는 셋입니다. 모두 사전 검사가 거부하므로 노드는 바뀌지 않습니다.
+
+* 노드가 어떤 소스의 deb 하나를 번들보다 새것으로 들고 있고 설치에 필요한 같은 소스의 다른 deb 는 없는 경우입니다.
+`deb_plan` 이 그 소스를 통째로 노드 것으로 두어 없는 쪽을 건너뜁니다. `perl-base` 만 있을 때의 `perl`,
+`initramfs-tools-bin` 만 있을 때의 `initramfs-tools-core`, `sg3-utils` 만 있을 때의 `sg3-utils-udev` 가 그렇습니다.
+우분투가 그 소스를 갱신한 뒤 갱신을 받은 최소 설치 노드가 여기에 걸리고, 번들을 다시 만들면 풀립니다. 전에도
+거부되던 노드입니다.
+* `initramfs-tools` 대신 `dracut` 을 깔아 둔 서버입니다. 둘은 충돌하는데 번들이 `initramfs-tools` 를 들게 되어, 계획이
+`dracut` 을 빼는 것이 되므로 거부합니다. 모의 시험으로만 본 것이고, 거기서 전의 번들은 통과했습니다.
+* Canonical 의 minimal 이미지보다 더 작은 설치입니다. `ubuntu:22.04` 컨테이너 이미지는 `kmod`, `libmnl0`, `netbase` 등
+서른 개쯤이 더 없어서 거부됩니다.
 
 디렉토리 목록은 두 우분투가 같습니다 (`install-packages.sh` 의 `ubuntu_install_debs`). GA 가
 이미 최신으로 들고 있는 대표도 이름으로 받으므로 디렉토리가 있고, 그래도 빈 디렉토리는 노드
