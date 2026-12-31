@@ -7,7 +7,7 @@
 #   - a package the release declares, or one of kubernetes, goes in at its
 #     version whatever the node holds, downgrade and all
 #   - any other deb is a dependency, resolved against the GA image of the
-#     ubuntu. A node of a later point release holds most of them newer, and the
+#     ubuntu and a minimal install of it. A node of a later point release holds most of them newer, and the
 #     node keeps those, together with every deb built from the same source
 #     package, since those depend on each other at one exact version
 #     (libssl-dev on libssl3, for one)

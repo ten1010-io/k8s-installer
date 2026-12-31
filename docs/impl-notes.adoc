@@ -4015,7 +4015,7 @@ containerd 를 그대로 둔 릴리스의 `--update` 는 전부 여기서 멈춥
 `tools/build-bundle-packages.sh` 가 채웁니다. 디렉토리 하나가 대표 패키지 하나와 **그 기계에 없는
 의존성**이고, 패키지 관리자가 그 기계에 깔린 것을 기준으로 답하므로 어느 기계에서 돌리느냐가 곧
 번들이 무엇을 드는지입니다. **지원하는 가장 낮은 릴리스**에서 돌립니다 — rhel 은 하한 마이너(8.0,
-9.0, 10.0), 우분투는 GA 이미지입니다(우분투는 아래 따로). 9.0 기준으로 뽑은 `nfs-utils` 디렉토리에는 9.8 의 `selinux-policy` 와
+9.0, 10.0), 우분투는 GA 이미지와 최소 설치입니다(우분투는 아래 따로). 9.0 기준으로 뽑은 `nfs-utils` 디렉토리에는 9.8 의 `selinux-policy` 와
 `policycoreutils` 가 같이 들어오고, 9.8 노드는 그것을 이미 그 버전으로 갖고 있어
 `rhel_install_rpms` 가 건너뜁니다. 저장소는 어느 마이너가 묻든 그 메이저의 최신을 주므로, 내용은
 최신 마이너의 것이고 범위만 옛 마이너까지 내려갑니다. 9.2 에서 뽑았을 때는 9.1 이
@@ -4219,9 +4219,41 @@ apt 라서 rhel 쪽 함정 넷 중 둘만 남습니다. **버전**은 `apt-cache
 충돌하는 대표는 그것을 빼는 계획이 되는데 노드의 dpkg 는 그런 일을 하지 않으므로 거부합니다.
 `--no-install-recommends` 가 `install_weak_deps=False` 자리입니다.
 
+그 tarball 도 최소 설치보다는 많이 들고 있습니다. 서버 이미지라 `iptables` 가 이미 있고, 그래서 22.04 의
+`iptables` 디렉토리에는 iptables 가 원하는 `libnetfilter-conntrack3`·`libnfnetlink0`·`libnftnl11` 이 빠졌습니다.
+`nftables` 의 `libjansson4` 도 같습니다. 2026-12-28 에 그 넷이 없는 22.04 VM 에서 `setup-cluster.yml` 이 containerd
+까지 깔고 iptables 에서 멈췄습니다. 그래서 우분투도 최소 설치를 기준에 더합니다. rhel 처럼 사람이 깎아 주지
+않고 도구가 Canonical 의 minimal 클라우드 이미지에서 dpkg status 를 꺼내 씁니다(`setup_minimal_root`).
+
+서버 이미지의 status 를 깎는 방법은 둘 다 구멍을 남겼습니다. `Priority` 로 고르면 이미지가 `nftables` 를
+`important` 로 적어 두어서 `libnftnl11` 과 `libjansson4` 가 다시 빠지고, minimal 이미지의 이름으로 고르면 24.04 의
+`libtirpc3t64` 가 빠집니다 — GA 의 `iproute2` 는 그것에 의존하고 minimal 이미지의 새 `iproute2` 는 아닙니다.
+
+합친 뒤에는 rhel 처럼 기준마다 모의 설치하고 apt 가 더 원하는 것을 보탭니다(`verify_union_deb`). 22.04 의 minimal
+이미지에는 `initramfs-tools-bin` 이 최신으로 있고 `initramfs-tools-core` 는 없어서 뒤의 것만 번들에 들어왔고, 둘을
+GA 버전으로 들고 있는 서버 이미지가 그 번들을 거부했습니다.
+
+합집합이라 있던 이름은 그대로이고 없던 이름만 늘어납니다. 늘어난 것을 더 낮은 버전으로 들고 있는 노드는 다른
+의존성과 똑같이 번들의 버전으로 올라갑니다. 22.04 의 GA 서버에서는 `initramfs-tools`·`initramfs-tools-core`·
+`initramfs-tools-bin`·`busybox-initramfs`·`cpio`·`sg3-utils-udev`·`libevent-core-2.1-7` 이고, 24.04 에서는
+`perl`(`ebtables` 가 원함)도 그렇습니다. `initramfs-tools` 가 올라가면 그 패키지의 트리거가 initrd 를 다시 만듭니다.
+2026-12-31 에 이 패키지들을 GA 버전으로 되돌린 22.04.5 서버 VM 이 새 initrd 로 부팅하는 것까지 봤습니다.
+
+남은 한계는 셋입니다. 모두 사전 검사가 거부하므로 노드는 바뀌지 않습니다.
+
+* 노드가 어떤 소스의 deb 하나를 번들보다 새것으로 들고 있고 설치에 필요한 같은 소스의 다른 deb 는 없는 경우입니다.
+`deb_plan` 이 그 소스를 통째로 노드 것으로 두어 없는 쪽을 건너뜁니다. `perl-base` 만 있을 때의 `perl`,
+`initramfs-tools-bin` 만 있을 때의 `initramfs-tools-core`, `sg3-utils` 만 있을 때의 `sg3-utils-udev` 가 그렇습니다.
+우분투가 그 소스를 갱신한 뒤 갱신을 받은 최소 설치 노드가 여기에 걸리고, 번들을 다시 만들면 풀립니다. 전에도
+거부되던 노드입니다.
+* `initramfs-tools` 대신 `dracut` 을 깔아 둔 서버입니다. 둘은 충돌하는데 번들이 `initramfs-tools` 를 들게 되어, 계획이
+`dracut` 을 빼는 것이 되므로 거부합니다. 모의 시험으로만 본 것이고, 거기서 전의 번들은 통과했습니다.
+* Canonical 의 minimal 이미지보다 더 작은 설치입니다. `ubuntu:22.04` 컨테이너 이미지는 `kmod`, `libmnl0`, `netbase` 등
+서른 개쯤이 더 없어서 거부됩니다.
+
 디렉토리 목록은 두 우분투가 같습니다 (`install-packages.sh` 의 `ubuntu_install_debs`). GA 가
-이미 최신으로 들고 있는 대표는 디렉토리가 아예 없고 (24.04 의 `iptables`, `ethtool`) 노드
-스크립트가 그것을 건너뜁니다 — `dpkg -R -i` 는 deb 없는 디렉토리를 에러로 봅니다. python
+이미 최신으로 들고 있는 대표도 이름으로 받으므로 디렉토리가 있고, 그래도 빈 디렉토리는 노드
+스크립트가 건너뜁니다 — `dpkg -R -i` 는 deb 없는 디렉토리를 에러로 봅니다. python
 디렉토리는 `setup-venv.sh` 가 까는 순서대로 (22.04: `python3.10`, `python3`,
 `python3-distutils`, `python3.10-venv`; 24.04: `python3.12`, `python3.12-venv`) 본 그룹과 따로,
 제 그룹으로 풉니다. 손으로 채우던 시절의 `libltdl7` (docker 29 는 더 이상 안
